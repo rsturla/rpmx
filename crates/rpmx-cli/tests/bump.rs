@@ -620,9 +620,15 @@ fn named_git_updates_preserve_independent_sources_and_refresh_mirrors() {
         updated.sources[2].locators[0].commit.as_ref(),
         Some(&second)
     );
-    assert!(std::fs::read_to_string(&fragment)
-        .unwrap()
-        .contains(&archive));
+    let rewritten = std::fs::read_to_string(&fragment).unwrap();
+    assert!(rewritten.contains(&archive));
+    assert_eq!(
+        rewritten
+            .matches(&format!("commit: '{first}' # pin"))
+            .count(),
+        2
+    );
+    assert!(rewritten.contains(&format!("commit: '{second}' # pin")));
     for i in [0, 2] {
         let source = &updated.sources[i];
         assert_eq!(

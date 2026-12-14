@@ -187,6 +187,9 @@ pub struct LintArgs {
 }
 
 #[derive(Debug, clap::Args)]
+#[command(
+    override_usage = "rpmx bump [OPTIONS] <VERSION> [FILE]\n       rpmx bump --recover <FILE>"
+)]
 pub struct BumpArgs {
     /// New upstream version.
     #[arg(required_unless_present = "recover")]
