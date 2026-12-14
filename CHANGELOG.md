@@ -7,8 +7,11 @@ does not promise a stable schema or CLI yet.
 
 - Source names and locator URLs now expand `${package.version}` at load time.
   Other unescaped template variables in these fields are errors. Git bumps
-  require `--git-commit` and a single source with one Git locator. A new
-  commit at the same version increments the numeric release.
+  require `--git-commit`. Repeat `--git-commit NAME=COMMIT` to change
+  multiple Git sources and their mirrors. A same-version refresh increments
+  the numeric release once.
+- Split bumps use a synced undo journal. If interrupted, run
+  `rpmx bump --recover FILE` before using the bundle again.
 
 - Named source and installed-package cases can declare `optional: true`.
   Mandatory cases still run by default. Build, rebuild and test accept

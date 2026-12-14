@@ -460,9 +460,12 @@ fn git_bump_rejects_ambiguous_and_unsupported_sources_before_fetch() {
     for (original, commit, message) in [
         (git.clone(), old.to_uppercase(), "different replacement"),
         (
-            git.replace(&locator, &locator.repeat(2)),
+            git.replace(
+                &locator,
+                &format!("{locator}{}", locator.replace(&old, &"c".repeat(40))),
+            ),
             new.clone(),
-            "one locator",
+            "same Git commit",
         ),
         (
             git.replace("outputs:", &format!("{extra}outputs:")),
@@ -493,4 +496,139 @@ fn git_bump_rejects_ambiguous_and_unsupported_sources_before_fetch() {
         );
         assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
     }
+}
+
+#[test]
+fn named_git_updates_preserve_independent_sources_and_refresh_mirrors() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let repo = root.join("upstream");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    let snapshot = |text: &str| {
+        std::fs::write(repo.join("input"), text).unwrap();
+        git(&["add", "input"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            text,
+        ]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let old = snapshot("initial");
+    let first = snapshot("first");
+    let second = snapshot("second");
+    let pin = format!(
+        "      - kind: git\n        url: file://{}\n        commit: '{old}' # pin\n",
+        repo.display()
+    );
+    let placeholder = format!("sha512:{}", "0".repeat(128));
+    let source = |name: &str, count: usize| {
+        format!(
+            "  - name: {name}\n    kind: git\n    digest: {placeholder}\n    locators:\n{}",
+            pin.repeat(count)
+        )
+    };
+    // The unselected archive is deliberately unavailable.
+    let archive = format!("  - name: extra\n    kind: archive\n    digest: {placeholder}\n    locators:\n      - kind: file\n        path: absent\n");
+    let (head, rest) = RECIPE.split_once("sources:\n").unwrap();
+    let (_, outputs) = rest.split_once("outputs:\n").unwrap();
+    let recipe = root.join("package.yaml");
+    let fragment = root.join("sources.yaml");
+    let path = recipe.to_str().unwrap();
+    let original = format!("{head}include: [sources.yaml]\noutputs:\n{outputs}");
+    let sources = format!(
+        "sources:\n{}{archive}{}",
+        source("app-${package.version}", 2),
+        source("vendor", 1)
+    );
+    std::fs::write(&recipe, &original).unwrap();
+    std::fs::write(&fragment, &sources).unwrap();
+    let app = format!("app-1.0={first}");
+    let vendor = format!("vendor={second}");
+    for spec in [
+        format!("missing={first}"),
+        format!("extra={first}"),
+        vendor.clone(),
+    ] {
+        let output = rpmx(&["bump", "1.1", path, "--git-commit", &spec]);
+        assert!(!output.status.success(), "{output:?}");
+    }
+    for bad in [app.clone(), format!("vendor={}", "f".repeat(40))] {
+        let output = rpmx(&[
+            "bump",
+            "1.1",
+            path,
+            "--git-commit",
+            &app,
+            "--git-commit",
+            &bad,
+        ]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&fragment).unwrap(), sources);
+    }
+    let args = [
+        "bump",
+        "1.1",
+        path,
+        "--git-commit",
+        &vendor,
+        "--git-commit",
+        &app,
+    ];
+    let mut dry = args.to_vec();
+    dry.push("--dry-run");
+    let output = rpmx(&dry);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&fragment).unwrap(), sources);
+    let output = rpmx(&args);
+    assert!(output.status.success(), "{output:?}");
+    let updated = rpmx_core::load_recipe(&recipe).unwrap();
+    assert_eq!(updated.package.release, "1");
+    assert_eq!(updated.sources[0].name, "app-1.1");
+    assert!(updated.sources[0]
+        .locators
+        .iter()
+        .all(|l| l.commit.as_ref() == Some(&first)));
+    assert_eq!(
+        updated.sources[2].locators[0].commit.as_ref(),
+        Some(&second)
+    );
+    assert!(std::fs::read_to_string(&fragment)
+        .unwrap()
+        .contains(&archive));
+    for i in [0, 2] {
+        let source = &updated.sources[i];
+        assert_eq!(
+            source.digest,
+            rpmx_core::fetch::fetch_digest(source, root, &root.join("cache")).unwrap()
+        );
+    }
+    let output = rpmx(&[
+        "bump",
+        "1.1",
+        path,
+        "--git-commit",
+        &format!("vendor={first}"),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let refreshed = rpmx_core::load_recipe(&recipe).unwrap();
+    assert_eq!(refreshed.package.release, "2");
+    assert_eq!(refreshed.sources[0].digest, updated.sources[0].digest);
+    assert_ne!(refreshed.sources[2].digest, updated.sources[2].digest);
+    assert_eq!(refreshed.sources[1].digest, placeholder);
 }

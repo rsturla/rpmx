@@ -43,7 +43,7 @@ Rules:
 - `rpmx lock` records every file and its digest, and the SRPM embeds them at
   their original relative paths, so `rpmx rebuild` stays self-contained.
 - `rpmx bump` edits the file that owns `package` and the file that owns
-  `sources`.
+  `sources`. See [recovery for split recipes](building.md#recover-an-interrupted-bump).
 - `rpmx init --split` writes this layout for a new package.
 
 See [`examples/jq/`](../../examples/jq/) for a tested split recipe.
