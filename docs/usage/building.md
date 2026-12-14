@@ -205,6 +205,10 @@ increments the numeric release once, regardless of the number of updates.
   the first available locator. It does not certify mirror availability.
 - Only the selected sources are fetched and rehashed. If a version change
   would change an unselected source name or URL, the bump stops.
+  Literal archive names and URLs stay fixed even if they contain the old
+  version. For example, `extra-1.0.tar.gz` stays at 1.0 when the app moves
+  to 1.1. If the archive follows the app, use `${package.version}` and
+  update the archive and Git source together manually.
 - Ambiguous names, duplicate selectors, abbreviated or unchanged pins
   and `--no-fetch` are errors. Git archives exclude submodule contents.
   Declare required submodules as separate pinned sources.
@@ -224,7 +228,9 @@ A single file needs one atomic rename. For a split update, rpmx first
 syncs an undo journal named `.rpmx-bump.pending` beside the root recipe.
 It syncs each replacement and its parent directory before removing the
 journal. A write error triggers rollback. After a crash, a pending journal
-blocks rpmx bundle reads and further updates in that directory.
+blocks reads and updates for every root recipe in that directory.
+A crash before journal creation can leave `.rpmx-bump-*.tmp` files.
+Exclude these temporary files from commits.
 
 For a transaction you started, run `rpmx bump --recover package.yaml`
 with the original root recipe. This restores the old files even if both
