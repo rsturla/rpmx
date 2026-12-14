@@ -21,9 +21,10 @@ use expand::{
 
 mod validate;
 
+pub(crate) use validate::validate_sources;
 use validate::{
-    validate_cpe, validate_outputs, validate_rpm_component, validate_schema, validate_sources,
-    validate_step, validate_steps, validate_tool,
+    validate_cpe, validate_outputs, validate_rpm_component, validate_schema, validate_step,
+    validate_steps, validate_tool,
 };
 
 /// Distribution policy supplied to the planner.

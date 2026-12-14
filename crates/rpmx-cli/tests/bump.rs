@@ -203,3 +203,131 @@ fn bump_preserves_binary_test_fixtures() {
         .unwrap()
         .contains("version: \"1.1\""));
 }
+
+#[test]
+fn templates_use_the_candidate_version_and_survive_bump() {
+    let directory = tempfile::tempdir().unwrap();
+    let recipe = directory.path().join("package.yaml");
+    let (base, server) = release_server("200 OK");
+    let original = network_recipe(&base)
+        .replace("probe-1.0.tar.gz", "probe-${package.version}.tar.gz")
+        .replace(
+            "name: probe.tar.gz",
+            "name: probe-${package.version}.tar.gz",
+        );
+    let (package, rest) = original.split_once("sources:\n").unwrap();
+    let (sources, outputs) = rest.split_once("outputs:\n").unwrap();
+    std::fs::write(
+        &recipe,
+        format!("{package}include: [sources.yaml]\noutputs:\n{outputs}"),
+    )
+    .unwrap();
+    let fragment = directory.path().join("sources.yaml");
+    std::fs::write(&fragment, format!("sources:\n{sources}")).unwrap();
+    let output = rpmx(&["bump", "1.1", recipe.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(server.join().unwrap().starts_with("GET /probe-1.1.tar.gz "));
+    let loaded = rpmx_core::load_recipe(&recipe).unwrap();
+    assert_eq!(loaded.sources[0].name, "probe-1.1.tar.gz");
+    assert_eq!(
+        loaded.sources[0].digest,
+        rpmx_core::srpm::sha512_hex(b"new release bytes")
+    );
+    assert_eq!(
+        std::fs::read_to_string(fragment)
+            .unwrap()
+            .matches("${package.version}")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn source_expansion_has_no_matrix_or_executor_scope() {
+    for token in ["matrix.arch", "stage", "unknown"] {
+        let recipe = RECIPE.replace("probe.tar.gz", &format!("probe-${{{token}}}"));
+        assert!(rpmx_language::parse_recipe(&recipe).is_err());
+    }
+    let recipe = RECIPE.replace("probe.tar.gz", "probe-${package.version}");
+    assert!(rpmx_language::parse_recipe(&recipe.replace("1.0", "../bad")).is_err());
+}
+
+#[test]
+fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    let snapshot = |msg: &str| {
+        std::fs::write(root.join("file"), msg).unwrap();
+        git(&["add", "file"]);
+        git(&[
+            "-c",
+            "user.name=rpmx",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            msg,
+        ]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let first = snapshot("release");
+    let second = snapshot("refresh");
+    let original = RECIPE
+        .replace("kind: archive", "kind: git")
+        .replace("name: probe.tar.gz", "name: probe-${package.version}")
+        .replace("kind: https", "kind: git")
+        .replace(
+            "https://example.invalid/probe-1.0.tar.gz",
+            &format!(
+                "file://{}\n        commit: '{}' # verified",
+                root.display(),
+                "a".repeat(40)
+            ),
+        );
+    let recipe = root.join("package.yaml");
+    let path = recipe.to_str().unwrap();
+    std::fs::write(&recipe, &original).unwrap();
+    for extra in [
+        vec![],
+        vec!["--git-commit", "main"],
+        vec!["--git-commit", &first, "--no-fetch"],
+    ] {
+        let mut args = vec!["bump", "1.1", path];
+        args.extend(extra);
+        assert!(!rpmx(&args).status.success());
+        assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
+    }
+    let dry = rpmx(&["bump", "1.1", path, "--git-commit", &first, "--dry-run"]);
+    assert!(dry.status.success(), "{dry:?}");
+    assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
+    for (commit, release) in [(&first, "1"), (&second, "2")] {
+        let output = rpmx(&["bump", "1.1", path, "--git-commit", commit]);
+        assert!(output.status.success(), "{output:?}");
+        let loaded = rpmx_core::load_recipe(&recipe).unwrap();
+        assert_eq!(loaded.package.release, release);
+        assert_eq!(loaded.sources[0].name, "probe-1.1");
+        assert!(std::fs::read_to_string(&recipe)
+            .unwrap()
+            .contains(&format!("commit: '{commit}' # verified")));
+        let fetch = rpmx(&[
+            "fetch",
+            path,
+            "--cache",
+            root.join(release).to_str().unwrap(),
+        ]);
+        assert!(fetch.status.success(), "{fetch:?}");
+    }
+    assert!(!rpmx(&["bump", "1.2", path, "--git-commit", &second])
+        .status
+        .success());
+}

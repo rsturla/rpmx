@@ -11,7 +11,10 @@ use crate::commands::{fetch::default_cache, BumpArgs};
 pub fn run(args: BumpArgs) -> Result<(), Error> {
     let bundle = rpmx_core::load_recipe_bundle(&args.file)?;
     let old_version = bundle.recipe.package.version.clone();
-    if old_version == args.version {
+    rpmx_language::validate_source_version(&args.version)?;
+    let git = git_update(&bundle.recipe, args.git_commit.as_deref())?;
+    let same_version = old_version == args.version;
+    if same_version && git.is_none() {
         return Err(Error::new(
             codes::INIT_001,
             format!(
@@ -22,6 +25,24 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
         ));
     }
 
+    let release = if same_version {
+        bundle
+            .recipe
+            .package
+            .release
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| {
+                Error::new(
+                    codes::INIT_001,
+                    "Git refresh requires a numeric release that can be incremented",
+                )
+            })?
+            .to_string()
+    } else {
+        "1".to_string()
+    };
     let package_path = bundle
         .owner("package")
         .map(std::path::Path::to_path_buf)
@@ -56,7 +77,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
     })?;
     texts.insert(
         package_path.clone(),
-        replace_version(package_text, &old_version, &args.version)?,
+        replace_version(package_text, &old_version, &args.version, &release)?,
     );
 
     if let Some(sources_path) = sources_path.as_deref() {
@@ -69,7 +90,11 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
                 ),
             )
         })?;
-        let updated = replace_url_versions(text, &old_version, &args.version);
+        let updated = if let Some(commit) = git {
+            replace_git_commit(text, commit)?
+        } else {
+            replace_url_versions(text, &old_version, &args.version)
+        };
         texts.insert(sources_path.to_path_buf(), updated);
     }
 
@@ -105,6 +130,20 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
     }
     let candidate_path = temporary.path().join(&root_name);
     let mut parsed = rpmx_core::load_recipe_bundle(&candidate_path)?;
+    if parsed.recipe.package.version != args.version || parsed.recipe.package.release != release {
+        return Err(Error::new(
+            codes::INIT_001,
+            "candidate version or release does not match request",
+        ));
+    }
+    if let Some(commit) = git {
+        if parsed.recipe.sources[0].locators[0].commit.as_deref() != Some(commit) {
+            return Err(Error::new(
+                codes::INIT_001,
+                "candidate does not pin the requested Git commit",
+            ));
+        }
+    }
     if let Some(sources_path) = sources_path.as_deref() {
         if !args.no_fetch && !parsed.recipe.sources.is_empty() {
             // Fetch the rewritten locators, using the original directory for
@@ -243,7 +282,59 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), Error> {
     })
 }
 
-fn replace_version(text: &str, old: &str, new: &str) -> Result<String, Error> {
+fn git_update<'a>(
+    recipe: &rpmx_language::Recipe,
+    requested: Option<&'a str>,
+) -> Result<Option<&'a str>, Error> {
+    let has_git = recipe
+        .sources
+        .iter()
+        .any(|s| s.kind == "git" || s.locators.iter().any(|l| l.kind == "git"));
+    if !has_git && requested.is_none() {
+        return Ok(None);
+    }
+    let error = || {
+        Error::new(
+            codes::INIT_001,
+            "Git bump requires one source with one Git locator and --git-commit <new full commit>",
+        )
+    };
+    let [source] = recipe.sources.as_slice() else {
+        return Err(error());
+    };
+    let [locator] = source.locators.as_slice() else {
+        return Err(error());
+    };
+    let commit = requested.ok_or_else(error)?;
+    if locator.kind != "git"
+        || !matches!(commit.len(), 40 | 64)
+        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+        || locator
+            .commit
+            .as_deref()
+            .is_none_or(|old| old.eq_ignore_ascii_case(commit))
+    {
+        return Err(error());
+    }
+    Ok(Some(commit))
+}
+
+fn replace_git_commit(text: &str, commit: &str) -> Result<String, Error> {
+    let mut lines: Vec<_> = text.lines().map(String::from).collect();
+    let mut candidates = lines
+        .iter_mut()
+        .filter(|l| l.trim_start().starts_with("commit:"));
+    let line = candidates
+        .next()
+        .ok_or_else(|| Error::new(codes::INIT_001, "expected a block-style Git commit"))?;
+    if candidates.next().is_some() {
+        return Err(Error::new(codes::INIT_001, "ambiguous Git commit fields"));
+    }
+    *line = replace_scalar(line, "commit", commit);
+    Ok(lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
+}
+
+fn replace_version(text: &str, old: &str, new: &str, release: &str) -> Result<String, Error> {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut in_package = false;
     let mut replaced = false;
@@ -257,7 +348,7 @@ fn replace_version(text: &str, old: &str, new: &str) -> Result<String, Error> {
             *line = replace_scalar(line, "version", new);
             replaced = true;
         } else if in_package && trimmed.starts_with("release:") {
-            *line = replace_scalar(line, "release", "1");
+            *line = replace_scalar(line, "release", release);
         }
     }
     if !replaced {
@@ -305,7 +396,7 @@ fn replace_url_versions(text: &str, old: &str, new: &str) -> String {
             if !line.starts_with(' ') && line.trim_end().ends_with(':') {
                 in_sources = line.trim_end() == "sources:";
             }
-            if in_sources && line.trim_start().starts_with("url:") {
+            if in_sources && line.trim_start().starts_with("url:") && !line.contains("${") {
                 line.replace(old, new)
             } else {
                 line.to_string()
@@ -356,7 +447,7 @@ build:
 
     #[test]
     fn the_package_version_and_urls_move_together() {
-        let text = replace_version(RECIPE, "1.0", "1.10").expect("version");
+        let text = replace_version(RECIPE, "1.0", "1.10", "1").expect("version");
         let text = replace_url_versions(&text, "1.0", "1.10");
         assert!(text.contains("version: \"1.10\" # keep this pin"), "{text}");
         assert!(text.contains("probe-1.10.tar.gz"), "{text}");

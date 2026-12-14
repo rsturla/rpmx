@@ -415,20 +415,27 @@ The full policy, including output attribution and conflict handling, is in
 
 ```yaml
 sources:
-  - name: hello-0.1.0.tar.gz
+  - name: hello-${package.version}.tar.gz
     kind: archive
     digest: "sha512:..."
     locators:
       - kind: https
-        url: https://example.org/hello-0.1.0.tar.gz
+        url: https://example.org/hello-${package.version}.tar.gz
       - kind: https
-        url: https://mirror.example.org/hello-0.1.0.tar.gz
+        url: https://mirror.example.org/hello-${package.version}.tar.gz
     extract:
       format: auto          # auto, tar, tar.gz, tar.xz, tar.zst, none
       strip-components: 1
       destination: .
 ```
 
+- Source names and locator URLs accept `${package.version}`. rpmx expands
+  them when it loads the recipe, before it fetches any sources. All matrix
+  cells use the same source. Other variables are unavailable in these fields.
+  Keep digests and Git commits literal. The original files retain the templates.
+- For Git, set `kind: git` on the source and locator. Set `url` to the upstream
+  repository and `commit` to the full commit ID. The digest covers the
+  deterministic archive, including its source name prefix.
 - `digest` is `sha512:` (128 hex) or `sha256:` (64 hex). The algorithm is
   recorded and verified.
 - Locator kinds implemented today: `https`, `file`, `git`, `go-module`.

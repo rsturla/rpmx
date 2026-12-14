@@ -168,13 +168,27 @@ rpmx bump 1.5.8 --json --dry-run
 ```
 
 `bump` rewrites `package.version` and resets `package.release` to `1`, preserving
-quoting and comments. It updates `url:` lines inside `sources:`, then downloads
+quoting and comments. It preserves source templates and expands them with the new
+version. It updates legacy literal `url:` lines inside `sources:`, then downloads
 each source from the updated locators and updates its digest. Relative file
 locators still resolve against the original recipe directory. It writes each
 changed file atomically. If the new recipe does not parse back to the
 requested version, it refuses to write. A 404 or digest failure leaves the
 recipe unchanged. Flow-style locators and URLs outside `sources:` are not
 rewritten; edit those by hand.
+
+For a recipe with one source and one Git locator, first verify the
+upstream release and obtain its full commit ID. Then run
+`rpmx bump VERSION FILE --git-commit COMMIT`. Use block-style YAML for
+the commit and digest. rpmx checks out that exact commit, recomputes
+the archive digest and preserves the source name template. It does
+not select tags or verify signers. Use `--dry-run` to inspect the diff.
+
+At the same version a new Git commit increments a numeric release.
+Git updates reject missing, abbreviated or unchanged pins, ambiguous
+source selections and `--no-fetch`. Update multi-source Git recipes by hand.
+Versions for bump and source templates use ASCII letters, digits and
+`.`, `_`, `+`, `~` or `^`. A lone dot or double dot is invalid.
 
 ---
 
