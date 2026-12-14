@@ -182,7 +182,14 @@ pub fn recover(path: &Path) -> Result<()> {
     let root = recipe_root(path)?;
     let directory = lock(&root, libc::LOCK_EX)?;
     let pending = root.with_file_name(PENDING);
-    if !pending.symlink_metadata().map_err(error)?.is_file() {
+    let metadata = pending.symlink_metadata().map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            error(format!("no pending update found for {}", root.display()))
+        } else {
+            error(e)
+        }
+    })?;
+    if !metadata.is_file() {
         return Err(error("expected a regular recovery journal"));
     }
     let journal: Journal =
@@ -264,7 +271,13 @@ mod tests {
 
     fn fixture(dir: &Path) -> PathBuf {
         let file = dir.join("package.yaml");
-        fs::write(&file, "schema: 2\ninclude: [sub/sources.yaml]\npackage:\n  name: test\n  version: '1.0'\n  release: 1\n  summary: test\n  license: MIT\n").unwrap();
+        fs::write(&file, "schema: 2\ninclude: [sub/sources.yaml, outputs.yaml]\npackage:\n  name: test\n  version: '1.0'\n  release: 1\n  summary: test\n  license: MIT\n").unwrap();
+        // A third owner participates in bundle validation but never in the undo log.
+        fs::write(
+            dir.join("outputs.yaml"),
+            "outputs:\n  - name: test\n    metapackage: true\n",
+        )
+        .unwrap();
         fs::create_dir(dir.join("sub")).unwrap();
         let sources = dir.join("sub/sources.yaml");
         fs::write(

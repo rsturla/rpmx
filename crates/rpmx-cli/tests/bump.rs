@@ -499,6 +499,18 @@ fn git_bump_rejects_ambiguous_and_unsupported_sources_before_fetch() {
 }
 
 #[test]
+fn recover_reports_a_clean_recipe_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let recipe = directory.path().join("package.yaml");
+    std::fs::write(&recipe, RECIPE).unwrap();
+    let path = recipe.to_str().unwrap();
+    let clean = rpmx(&["bump", "--recover", path]);
+    assert!(!clean.status.success());
+    assert!(String::from_utf8_lossy(&clean.stderr).contains("no pending update found"));
+    assert_eq!(std::fs::read_to_string(recipe).unwrap(), RECIPE);
+}
+
+#[test]
 fn named_git_updates_preserve_independent_sources_and_refresh_mirrors() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -543,7 +555,7 @@ fn named_git_updates_preserve_independent_sources_and_refresh_mirrors() {
         )
     };
     // The unselected archive is deliberately unavailable.
-    let archive = format!("  - name: extra\n    kind: archive\n    digest: {placeholder}\n    locators:\n      - kind: file\n        path: absent\n");
+    let archive = format!("  - name: extra-1.0.tar.gz\n    kind: archive\n    digest: {placeholder}\n    locators:\n      - kind: file\n        path: absent\n");
     let (head, rest) = RECIPE.split_once("sources:\n").unwrap();
     let (_, outputs) = rest.split_once("outputs:\n").unwrap();
     let recipe = root.join("package.yaml");
@@ -561,7 +573,7 @@ fn named_git_updates_preserve_independent_sources_and_refresh_mirrors() {
     let vendor = format!("vendor={second}");
     for spec in [
         format!("missing={first}"),
-        format!("extra={first}"),
+        format!("extra-1.0.tar.gz={first}"),
         vendor.clone(),
     ] {
         let output = rpmx(&["bump", "1.1", path, "--git-commit", &spec]);
