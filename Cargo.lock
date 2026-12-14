@@ -1922,6 +1922,7 @@ name = "rpmx-language"
 version = "0.0.0"
 dependencies = [
  "globset",
+ "libc",
  "rpmx-base",
  "serde",
  "serde_json",
