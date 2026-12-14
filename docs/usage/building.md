@@ -200,7 +200,8 @@ Remove `--dry-run` after review. To refresh only the vendor at the same
 package version, supply its new commit and the current version. A refresh
 increments the numeric release once, regardless of the number of updates.
 
-- Use block-style commit and digest fields. Git mirrors must all pin
+- Use block-style commit and digest fields for every source, including
+  those you leave unchanged. Git mirrors must all pin
   the same old commit. They receive the same new commit. Fetch uses
   the first available locator. It does not certify mirror availability.
 - Only the selected sources are fetched and rehashed. If a version change
@@ -229,15 +230,22 @@ syncs an undo journal named `.rpmx-bump.pending` beside the root recipe.
 It syncs each replacement and its parent directory before removing the
 journal. A write error triggers rollback. After a crash, a pending journal
 blocks reads and updates for every root recipe in that directory.
-A crash before journal creation can leave `.rpmx-bump-*.tmp` files.
+A crash or failed cleanup can leave `.rpmx-bump-*.tmp` files.
 Exclude these temporary files from commits.
 
 For a transaction you started, run `rpmx bump --recover package.yaml`
 with the original root recipe. This restores the old files even if both
 renames finished before the crash. It needs no network access. Retry
-the bump after recovery. If an owner changed independently, recovery
-refuses to overwrite it. Preserve the journal and resolve the conflicting
-edit first. Never commit a journal or recover one from an untrusted checkout.
+the bump after recovery. Never commit a journal or recover one from an
+untrusted checkout.
+
+If recovery refuses to overwrite edits or cannot parse the recipe, back
+up the whole directory, including the journal, outside the checkout.
+Undo only the edits made after the interruption. Restore the affected
+files to their original or staged contents and permissions, then rerun
+`rpmx bump --recover package.yaml`. Reapply saved edits after recovery.
+If you cannot establish the correct contents, keep the backup and start
+from a clean checkout. Deleting the journal can expose a partial update.
 
 ---
 

@@ -223,13 +223,7 @@ fn rollback(bundle: &RecipeBundle, journal: &Journal, directory: &File) -> Resul
         {
             return Err(error("invalid staging name"));
         }
-        let staged = input.path.with_file_name(&undo.staged_name);
-        if staged.try_exists().map_err(error)?
-            && staged.symlink_metadata().map_err(error)?.is_file()
-            && rpmx_base::hash::sha512_file(&staged).map_err(error)? == undo.replacement_digest
-        {
-            leftovers.push(staged);
-        }
+        leftovers.push((input.path.with_file_name(&undo.staged_name), undo));
         let bytes = fs::read(&input.path).map_err(error)?;
         if super::file_mode(&input.path)? != undo.mode || undo.mode & 0o7000 != 0 {
             return Err(error(format!("permissions changed on {name}")));
@@ -249,8 +243,14 @@ fn rollback(bundle: &RecipeBundle, journal: &Journal, directory: &File) -> Resul
     for (file, path) in restore {
         install(file, path).map_err(error)?;
     }
-    for path in leftovers {
-        fs::remove_file(path).map_err(error)?;
+    // Staging files are disposable. A missing, inaccessible or changed
+    // temporary file must not prevent recovery of the recipe itself.
+    for (path, undo) in leftovers {
+        if path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+            && rpmx_base::hash::sha512_file(&path).is_ok_and(|hash| hash == undo.replacement_digest)
+        {
+            let _ = fs::remove_file(path);
+        }
     }
     // Also sync already-restored directories when resuming a rollback
     // interrupted after rename but before the directory sync.
@@ -370,7 +370,13 @@ mod tests {
         assert!(recover(&root).unwrap_err().message.contains("Refusing"));
         assert!(fs::read_to_string(&root).unwrap().contains("'1.1'"));
         fs::write(&fragment, original).unwrap();
+        // A replaced staging path must neither be followed nor block recovery.
+        let journal: Journal =
+            serde_json::from_slice(&fs::read(dir.path().join(PENDING)).unwrap()).unwrap();
+        let staged = root.with_file_name(&journal.files["package.yaml"].staged_name);
+        std::os::unix::fs::symlink(&staged, &staged).unwrap();
         recover(&root).unwrap();
+        assert!(staged.is_symlink());
         assert_eq!(fs::read_dir(fragment.parent().unwrap()).unwrap().count(), 1);
         assert_eq!(load_recipe_bundle(&root).unwrap().digest(), before.digest());
         commit(&before, &changes(&before)).unwrap();

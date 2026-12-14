@@ -411,7 +411,7 @@ fn replace_git_commits(
     });
     if positions.len() != pins.clone().count() {
         return Err(invalid(
-            "expected a block-style Git commit for each pinned locator",
+            "expected a block-style Git commit for each pinned locator, including unselected sources",
         ));
     }
     for (index, source) in positions.into_iter().zip(pins) {
