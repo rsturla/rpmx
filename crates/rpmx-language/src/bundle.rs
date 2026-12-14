@@ -179,7 +179,7 @@ pub fn load_recipe_bundle(path: impl AsRef<Path>) -> Result<RecipeBundle> {
     // file. This catches a fragment that is missing a required field.
     let canonical = serde_yaml_ng::to_string(&recipe)
         .map_err(|error| Error::new(codes::INCLUDE_003, error.to_string()))?;
-    let _ = parse_recipe(&canonical)?;
+    let recipe = parse_recipe(&canonical)?;
 
     let tests: Vec<_> = recipe
         .tests

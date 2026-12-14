@@ -23,7 +23,47 @@ pub use plan::{
 };
 
 pub fn parse_recipe(text: &str) -> Result<Recipe> {
-    rpmx_base::yaml::parse_strict(text, codes::YAML_001)
+    let mut recipe: Recipe = rpmx_base::yaml::parse_strict(text, codes::YAML_001)?;
+    // Acquisition precedes matrix expansion. Keep the scope independent of
+    // the target, executor and downstream metadata.
+    let version = &recipe.package.version;
+    let mut expanded = false;
+    for source in &mut recipe.sources {
+        let urls = source.locators.iter_mut().filter_map(|l| l.url.as_mut());
+        for field in std::iter::once(&mut source.name).chain(urls) {
+            if !field.contains("${") {
+                continue;
+            }
+            validate_source_version(version)?;
+            let scope = std::collections::BTreeMap::from([(
+                "package.version".into(),
+                serde_json::Value::from(version.as_str()),
+            )]);
+            *field = template::expand_string(field, &scope)?;
+            expanded = true;
+        }
+    }
+    if expanded {
+        plan::validate_sources(&recipe)?;
+    }
+    Ok(recipe)
+}
+
+/// A version substituted in a URL must stay within a single path segment.
+pub fn validate_source_version(version: &str) -> Result<()> {
+    if version.is_empty()
+        || matches!(version, "." | "..")
+        || !version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+~^".contains(&b))
+    {
+        return Err(rpmx_base::error::Error::new(
+            codes::SOURCE_002,
+            "invalid version for source expansion",
+        )
+        .at("package.version"));
+    }
+    Ok(())
 }
 
 /// Load a recipe, following `include:` entries.

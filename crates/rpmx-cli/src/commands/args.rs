@@ -196,6 +196,9 @@ pub struct BumpArgs {
     /// Print the diff without writing the recipe.
     #[arg(long)]
     pub dry_run: bool,
+    /// Full replacement commit for a single Git source (requires fetching).
+    #[arg(long, conflicts_with = "no_fetch")]
+    pub git_commit: Option<String>,
     /// Do not download sources to refresh their digests.
     #[arg(long)]
     pub no_fetch: bool,
