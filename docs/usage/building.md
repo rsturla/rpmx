@@ -167,17 +167,11 @@ rpmx bump 1.5.8 --no-fetch      # version, release and URLs only
 rpmx bump 1.5.8 --json --dry-run
 ```
 
-`bump` rewrites `package.version` and resets `package.release` to `1`, preserving
-quoting and comments. It preserves source templates and expands them with the new
-version. It updates legacy literal `url:` lines inside `sources:`, then downloads
-each source from the updated locators and updates its digest. Relative file
-locators still resolve against the original recipe directory. It writes each
-changed file atomically. If the new recipe does not parse back to the
-requested version, it refuses to write. For split recipes, each rename
-is atomic but a crash can interrupt the sequence. Run automated bumps
-in a clean disposable checkout and discard incomplete results. A 404 or
-digest failure leaves the recipe unchanged. Flow-style locators and URLs outside `sources:` are not
-rewritten; edit those by hand.
+A version change resets `package.release` to `1`. For archive-only recipes,
+`bump` updates literal block-style source URLs and evaluates source templates.
+It downloads the candidate sources and refreshes their digests. File locators
+remain relative to the original recipe directory. Review flow-style literal
+URLs manually. A failed download leaves the original recipe unchanged.
 
 Use `${package.version}` for each reference to the changing version.
 For example, use `v${package.version}/tool-${package.version}.tar.gz`.
@@ -186,21 +180,58 @@ version literally. Review fixed strings that happen to match it and update
 such recipes manually. This check also applies to `--no-fetch`. That flag
 leaves the previous digests in place. Refresh them before using the recipe.
 
-For a recipe with one source and one Git locator, first verify the
-upstream release and obtain its full commit ID. Then run
-`rpmx bump VERSION FILE --git-commit COMMIT`. Use block-style YAML for
-the commit and digest. rpmx checks out that exact commit, recomputes
-the archive digest and preserves the source name template. It does
-not select tags or verify signers. Use `--dry-run` to inspect the diff.
+### Update Git sources
 
-At the same version a new Git commit increments a numeric release.
-Git updates reject missing, abbreviated or unchanged pins, ambiguous
-source selections and `--no-fetch`. Update multi-source Git recipes and
-mirrors by hand. Git archives exclude submodule contents. Declare required
-submodules as separate pinned sources. Check literal source names for
-obsolete versions because Git archive prefixes depend on the source name.
-Versions for bump and source templates use ASCII letters, digits and
-`.`, `_`, `+`, `~` or `^`. A lone dot and any version containing `..` are invalid.
+Verify the upstream release and resolve the full commit before running
+`bump`. rpmx checks the supplied commit and computes the deterministic
+archive digest. The caller selects the tag and verifies its signer.
+
+A single source accepts `--git-commit COMMIT`. For multiple sources,
+repeat `--git-commit NAME=COMMIT` for each Git source to change. Use
+the **current resolved name** before the version changes. For example,
+to update `app-${package.version}` from 1.0 and a separate vendor tree,
+set `APP` and `VENDOR` to the two verified full IDs and run
+
+```sh
+rpmx bump 1.1 package.yaml --git-commit "app-1.0=$APP" --git-commit "vendor=$VENDOR" --dry-run
+```
+
+Remove `--dry-run` after review. To refresh only the vendor at the same
+package version, supply its new commit and the current version. A refresh
+increments the numeric release once, regardless of the number of updates.
+
+- Use block-style commit and digest fields. Git mirrors must all pin
+  the same old commit. They receive the same new commit. Fetch uses
+  the first available locator. It does not certify mirror availability.
+- Only the selected sources are fetched and rehashed. If a version change
+  would change an unselected source name or URL, the bump stops.
+- Ambiguous names, duplicate selectors, abbreviated or unchanged pins
+  and `--no-fetch` are errors. Git archives exclude submodule contents.
+  Declare required submodules as separate pinned sources.
+- Check literal source names for obsolete versions. Git archive prefixes
+  depend on the source name. Versions accept ASCII letters, digits and
+  `.`, `_`, `+`, `~` or `^`. A lone dot and versions containing `..` are invalid.
+
+### Recover an interrupted bump
+
+rpmx stages and validates the complete candidate before replacing files.
+It checks the original bundle digest again under an exclusive lock on
+the root recipe directory. Readers of that directory take a shared lock.
+Use a local filesystem that supports directory locks, rename and fsync.
+External editors and Git do not participate in the lock.
+
+A single file needs one atomic rename. For a split update, rpmx first
+syncs an undo journal named `.rpmx-bump.pending` beside the root recipe.
+It syncs each replacement and its parent directory before removing the
+journal. A write error triggers rollback. After a crash, a pending journal
+blocks rpmx bundle reads and further updates in that directory.
+
+For a transaction you started, run `rpmx bump --recover package.yaml`
+with the original root recipe. This restores the old files even if both
+renames finished before the crash. It needs no network access. Retry
+the bump after recovery. If an owner changed independently, recovery
+refuses to overwrite it. Preserve the journal and resolve the conflicting
+edit first. Never commit a journal or recover one from an untrusted checkout.
 
 ---
 

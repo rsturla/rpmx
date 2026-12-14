@@ -5,23 +5,33 @@ use std::path::Path;
 
 use rpmx_core::error::codes;
 use rpmx_core::Error;
+use rpmx_language::bundle::transaction;
 
 use crate::commands::{fetch::default_cache, BumpArgs};
 
 pub fn run(args: BumpArgs) -> Result<(), Error> {
+    if let Some(file) = args.recover {
+        transaction::recover(&file)?;
+        if rpmx_core::output::json() {
+            println!(
+                "{}",
+                crate::commands::report::success("bump", serde_json::json!({"recovered": file}))
+            );
+        } else {
+            println!("restored {}", file.display());
+        }
+        return Ok(());
+    }
+    let version = args.version.expect("clap requires a version for bump");
     let bundle = rpmx_core::load_recipe_bundle(&args.file)?;
     let old_version = bundle.recipe.package.version.clone();
-    rpmx_language::validate_source_version(&args.version)?;
-    let git = git_update(&bundle.recipe, args.git_commit.as_deref())?;
-    let same_version = old_version == args.version;
-    if same_version && git.is_none() {
+    rpmx_language::validate_source_version(&version)?;
+    let git = git_updates(&bundle.recipe, &args.git_commit)?;
+    let same_version = old_version == version;
+    if same_version && git.is_empty() {
         return Err(Error::new(
             codes::INIT_001,
-            format!(
-                "{} is already at version {}",
-                args.file.display(),
-                args.version
-            ),
+            format!("{} is already at version {}", args.file.display(), version),
         ));
     }
 
@@ -77,7 +87,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
     })?;
     texts.insert(
         package_path.clone(),
-        replace_version(package_text, &old_version, &args.version, &release)?,
+        replace_version(package_text, &old_version, &version, &release)?,
     );
 
     if let Some(sources_path) = sources_path.as_deref() {
@@ -93,10 +103,10 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
         if !same_version {
             check_source_templates(text, &old_version)?;
         }
-        let updated = if let Some(commit) = git {
-            replace_git_commit(text, commit)?
+        let updated = if !git.is_empty() {
+            replace_git_commits(text, &bundle.recipe, &git)?
         } else {
-            replace_url_versions(text, &old_version, &args.version)
+            replace_url_versions(text, &old_version, &version)
         };
         texts.insert(sources_path.to_path_buf(), updated);
     }
@@ -133,19 +143,14 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
     }
     let candidate_path = temporary.path().join(&root_name);
     let mut parsed = rpmx_core::load_recipe_bundle(&candidate_path)?;
-    if parsed.recipe.package.version != args.version || parsed.recipe.package.release != release {
+    if parsed.recipe.package.version != version || parsed.recipe.package.release != release {
         return Err(Error::new(
             codes::INIT_001,
             "candidate version or release does not match request",
         ));
     }
-    if let Some(commit) = git {
-        if parsed.recipe.sources[0].locators[0].commit.as_deref() != Some(commit) {
-            return Err(Error::new(
-                codes::INIT_001,
-                "candidate does not pin the requested Git commit",
-            ));
-        }
+    if !git.is_empty() {
+        check_git_candidate(&bundle.recipe, &parsed.recipe, &git)?;
     }
     if let Some(sources_path) = sources_path.as_deref() {
         if !args.no_fetch && !parsed.recipe.sources.is_empty() {
@@ -156,6 +161,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
             let updated = update_digests(
                 texts.get(sources_path).expect("source text").clone(),
                 &mut parsed.recipe.sources,
+                &git,
                 base,
                 &cache,
             )?;
@@ -217,9 +223,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
             print!("{diff}");
         }
     } else {
-        for (path, _) in &changed {
-            write_atomically(path, texts.get(path).expect("updated text"))?;
-        }
+        transaction::commit(&bundle, &texts)?;
     }
 
     if rpmx_core::output::json() {
@@ -228,7 +232,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
             serde_json::json!({
                 "file": args.file.display().to_string(),
                 "from": old_version,
-                "to": args.version,
+                "to": version,
                 "dry_run": args.dry_run,
                 "files": changed.iter().map(|(_, name)| name).collect::<Vec<_>>(),
             }),
@@ -239,7 +243,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
                 .map_err(|error| Error::new(codes::CLI_006, error.to_string()))?
         );
     } else if !args.dry_run {
-        println!("{} -> {}", old_version, args.version);
+        println!("{} -> {}", old_version, version);
     }
     Ok(())
 }
@@ -247,6 +251,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
 fn update_digests(
     text: String,
     sources: &mut [rpmx_core::model::Source],
+    git: &GitUpdates,
     base: &Path,
     cache: &Path,
 ) -> Result<String, Error> {
@@ -258,7 +263,10 @@ fn update_digests(
             "cannot match every source to its digest line; update the recipe by hand",
         ));
     }
-    for (source, index) in sources.iter_mut().zip(digest_lines) {
+    for (i, (source, index)) in sources.iter_mut().zip(digest_lines).enumerate() {
+        if !git.is_empty() && !git.contains_key(&i) {
+            continue;
+        }
         let digest = rpmx_core::fetch::fetch_digest(source, base, cache)?;
         lines[index] = replace_scalar(&lines[index], "digest", &digest);
         source.digest = digest;
@@ -266,67 +274,107 @@ fn update_digests(
     Ok(lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
 }
 
-fn write_atomically(path: &Path, text: &str) -> Result<(), Error> {
-    let temporary = path.with_extension("yaml.tmp");
-    std::fs::write(&temporary, text).map_err(|error| {
-        Error::new(
-            codes::IO_001,
-            format!("cannot write {}: {error}", temporary.display()),
-        )
-    })?;
-    std::fs::rename(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        Error::new(
-            codes::IO_001,
-            format!("cannot replace {}: {error}", path.display()),
-        )
-    })
+// Key by position only after resolving unique names against the old recipe.
+// A template may change the name when the candidate version is loaded.
+type GitUpdates = BTreeMap<usize, String>;
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(codes::INIT_001, message.into())
 }
 
-fn git_update<'a>(
-    recipe: &rpmx_language::Recipe,
-    requested: Option<&'a str>,
-) -> Result<Option<&'a str>, Error> {
-    let has_git = recipe
-        .sources
-        .iter()
-        .any(|s| s.kind == "git" || s.locators.iter().any(|l| l.kind == "git"));
-    if !has_git && requested.is_none() {
-        return Ok(None);
-    }
-    let invalid = |message: &str| Error::new(codes::INIT_001, message.to_owned());
-    let [source] = recipe.sources.as_slice() else {
-        return Err(invalid(&format!(
-            "Git bump requires one source, found {}. Update these pins manually",
-            recipe.sources.len()
-        )));
-    };
-    let [locator] = source.locators.as_slice() else {
-        return Err(invalid(&format!(
-            "Git bump requires one locator for '{}', found {}",
-            source.name,
-            source.locators.len()
-        )));
-    };
-    if locator.kind != "git" {
-        return Err(invalid("--git-commit requires a Git locator"));
-    }
-    let commit = requested.ok_or_else(|| invalid("refusing to reuse the old Git pin. Supply --git-commit with the verified release commit"))?;
-    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(invalid(
-            "--git-commit requires a full 40- or 64-digit hexadecimal commit ID",
-        ));
-    }
-    if locator
-        .commit
-        .as_deref()
-        .is_none_or(|old| old.eq_ignore_ascii_case(commit))
+fn git_updates(recipe: &rpmx_language::Recipe, requested: &[String]) -> Result<GitUpdates, Error> {
+    let mut updates = GitUpdates::new();
+    let sources = &recipe.sources;
+    if requested.is_empty()
+        && sources
+            .iter()
+            .any(|s| s.kind == "git" || s.locators.iter().any(|l| l.kind == "git"))
     {
         return Err(invalid(
-            "Git bump requires an existing pin and a different replacement commit",
+            "refusing to reuse the old Git pin. Supply --git-commit [SOURCE=]COMMIT",
         ));
     }
-    Ok(Some(commit))
+    for spec in requested {
+        let (index, commit) = if let Some((name, commit)) = spec.rsplit_once('=') {
+            let mut matches = sources.iter().enumerate().filter(|(_, s)| s.name == name);
+            let (i, _) = matches
+                .next()
+                .ok_or_else(|| invalid(format!("unknown source '{name}'")))?;
+            if name.is_empty() || matches.next().is_some() {
+                return Err(invalid(format!("ambiguous source '{name}'")));
+            }
+            (i, commit)
+        } else if sources.len() == 1 {
+            (0, spec.as_str())
+        } else {
+            return Err(invalid(
+                "a bare Git commit requires one source. Use --git-commit SOURCE=COMMIT",
+            ));
+        };
+        let source = &sources[index];
+        if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid(
+                "--git-commit requires a full 40- or 64-digit hexadecimal commit ID",
+            ));
+        }
+        let old = source
+            .locators
+            .first()
+            .and_then(|l| l.commit.as_deref())
+            .ok_or_else(|| invalid(format!("source '{}' has no Git pin", source.name)))?;
+        if source.locators.iter().any(|l| {
+            l.kind != "git"
+                || l.commit
+                    .as_deref()
+                    .is_none_or(|pin| !old.eq_ignore_ascii_case(pin))
+        }) {
+            return Err(invalid(format!(
+                "all locators for '{}' must pin the same Git commit",
+                source.name
+            )));
+        }
+        if old.eq_ignore_ascii_case(commit) {
+            return Err(invalid("Git bump requires a different replacement commit"));
+        }
+        if updates.insert(index, commit.to_owned()).is_some() {
+            return Err(invalid(format!("duplicate update for '{}'", source.name)));
+        }
+    }
+    Ok(updates)
+}
+
+fn check_git_candidate(
+    old: &rpmx_language::Recipe,
+    candidate: &rpmx_language::Recipe,
+    updates: &GitUpdates,
+) -> Result<(), Error> {
+    if old.sources.len() != candidate.sources.len() {
+        return Err(invalid("source count changed during bump"));
+    }
+    for (i, (before, after)) in old.sources.iter().zip(&candidate.sources).enumerate() {
+        if let Some(commit) = updates.get(&i) {
+            if after.locators.len() != before.locators.len()
+                || after
+                    .locators
+                    .iter()
+                    .any(|l| l.commit.as_ref() != Some(commit))
+            {
+                return Err(invalid(format!(
+                    "candidate does not pin the requested Git commit for '{}'",
+                    before.name
+                )));
+            }
+        } else if before.name != after.name
+            || before
+                .locators
+                .iter()
+                .map(|l| (&l.url, &l.commit))
+                .ne(after.locators.iter().map(|l| (&l.url, &l.commit)))
+        {
+            return Err(invalid(format!("unselected source '{}' would change with the package version. Update it explicitly or pin it independently",before.name)));
+        }
+    }
+    Ok(())
 }
 
 // Limit block-style edits to the sources section. A sequence may start
@@ -348,15 +396,29 @@ fn source_fields(lines: &[String], key: &str) -> Vec<usize> {
     result
 }
 
-fn replace_git_commit(text: &str, commit: &str) -> Result<String, Error> {
+fn replace_git_commits(
+    text: &str,
+    recipe: &rpmx_language::Recipe,
+    updates: &GitUpdates,
+) -> Result<String, Error> {
     let mut lines: Vec<_> = text.lines().map(String::from).collect();
-    let [index] = source_fields(&lines, "commit:")[..] else {
-        return Err(Error::new(
-            codes::INIT_001,
-            "expected one block-style Git commit in sources",
+    let positions = source_fields(&lines, "commit:");
+    let pins = recipe.sources.iter().enumerate().flat_map(|(i, s)| {
+        s.locators
+            .iter()
+            .filter(|l| l.commit.is_some())
+            .map(move |_| i)
+    });
+    if positions.len() != pins.clone().count() {
+        return Err(invalid(
+            "expected a block-style Git commit for each pinned locator",
         ));
-    };
-    lines[index] = replace_scalar(&lines[index], "commit", commit);
+    }
+    for (index, source) in positions.into_iter().zip(pins) {
+        if let Some(commit) = updates.get(&source) {
+            lines[index] = replace_scalar(&lines[index], "commit", commit);
+        }
+    }
     Ok(lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
 }
 

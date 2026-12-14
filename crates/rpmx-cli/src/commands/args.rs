@@ -189,16 +189,21 @@ pub struct LintArgs {
 #[derive(Debug, clap::Args)]
 pub struct BumpArgs {
     /// New upstream version.
-    pub version: String,
+    #[arg(required_unless_present = "recover")]
+    pub version: Option<String>,
+    /// Roll back an interrupted update of this root recipe.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["version", "file", "dry_run", "git_commit", "no_fetch"])]
+    pub recover: Option<PathBuf>,
     /// Recipe to update (default: ./package.yaml).
     #[arg(default_value = "package.yaml")]
     pub file: PathBuf,
     /// Print the diff without writing the recipe.
     #[arg(long)]
     pub dry_run: bool,
-    /// Full replacement commit for a single Git source (requires fetching).
-    #[arg(long, conflicts_with = "no_fetch")]
-    pub git_commit: Option<String>,
+    /// Replace a Git pin by current source name. Repeat for multiple sources.
+    /// A single-source recipe also accepts the full commit ID alone.
+    #[arg(long, value_name = "[SOURCE=]COMMIT", conflicts_with = "no_fetch")]
+    pub git_commit: Vec<String>,
     /// Do not download sources to refresh their digests.
     #[arg(long)]
     pub no_fetch: bool,
