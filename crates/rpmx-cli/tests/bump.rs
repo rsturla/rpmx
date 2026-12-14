@@ -406,3 +406,91 @@ fn refuses_to_write_a_digest_to_metadata_instead_of_the_source() {
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(std::fs::read_to_string(file).unwrap(), original);
 }
+
+#[test]
+fn partial_source_templates_fail_before_fetch_or_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let recipe = directory.path().join("package.yaml");
+    let path = recipe.to_str().unwrap();
+    for original in [
+        RECIPE.replace("probe.tar.gz", "probe-${package.version}-1.0.tar.gz"),
+        RECIPE.replace("/probe-1.0", "/${package.version}/probe-1.0"),
+    ] {
+        std::fs::write(&recipe, &original).unwrap();
+        for mode in ["--dry-run", "--no-fetch"] {
+            let output = rpmx(&["bump", "1.1", path, mode]);
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("also contains the old version"),
+                "{output:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
+        }
+    }
+    let complete = RECIPE.replace("/probe-1.0", "/${package.version}/probe-${package.version}");
+    std::fs::write(&recipe, &complete).unwrap();
+    assert!(!rpmx(&["bump", "1..2", path, "--no-fetch"]).status.success());
+    assert_eq!(std::fs::read_to_string(&recipe).unwrap(), complete);
+    let output = rpmx(&["bump", "1.0.1", path, "--no-fetch"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        rpmx_core::load_recipe(&recipe).unwrap().sources[0].locators[0]
+            .url
+            .as_deref(),
+        Some("https://example.invalid/1.0.1/probe-1.0.1.tar.gz")
+    );
+}
+
+#[test]
+fn git_bump_rejects_ambiguous_and_unsupported_sources_before_fetch() {
+    let directory = tempfile::tempdir().unwrap();
+    let recipe = directory.path().join("package.yaml");
+    let old = "a".repeat(40);
+    let new = "b".repeat(40);
+    let locator =
+        format!("      - kind: git\n        url: file:///unused\n        commit: {old}\n");
+    let git = RECIPE.replace("kind: archive", "kind: git").replace(
+        "      - kind: https\n        url: https://example.invalid/probe-1.0.tar.gz\n",
+        &locator,
+    );
+    let extra = format!(
+        "  - name: other\n    kind: archive\n    digest: sha512:{}\n",
+        "0".repeat(128)
+    );
+    for (original, commit, message) in [
+        (git.clone(), old.to_uppercase(), "different replacement"),
+        (
+            git.replace(&locator, &locator.repeat(2)),
+            new.clone(),
+            "one locator",
+        ),
+        (
+            git.replace("outputs:", &format!("{extra}outputs:")),
+            new.clone(),
+            "one source",
+        ),
+        (
+            git.replace(
+                &locator,
+                &format!("      - {{kind: git, url: 'file:///unused', commit: '{old}'}}\n"),
+            ),
+            new,
+            "block-style Git commit",
+        ),
+    ] {
+        std::fs::write(&recipe, &original).unwrap();
+        let output = rpmx(&[
+            "bump",
+            "1.1",
+            recipe.to_str().unwrap(),
+            "--git-commit",
+            &commit,
+        ]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
+    }
+}

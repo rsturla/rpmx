@@ -90,6 +90,9 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
                 ),
             )
         })?;
+        if !same_version {
+            check_source_templates(text, &old_version)?;
+        }
         let updated = if let Some(commit) = git {
             replace_git_commit(text, commit)?
         } else {
@@ -418,6 +421,40 @@ fn replace_scalar(line: &str, key: &str, value: &str) -> String {
         format!(" {comment}")
     };
     format!("{indent}{key}: {rendered}{suffix}")
+}
+
+// Inspect the unexpanded fields, including quoted and flow-style YAML.
+// Checking the rendered candidate would mistake 1.0 in 1.0.1 for a stale pin.
+fn check_source_templates(text: &str, old: &str) -> Result<(), Error> {
+    const VERSION: &str = "${package.version}";
+    #[derive(serde::Deserialize)]
+    struct Document {
+        sources: Vec<rpmx_core::model::Source>,
+    }
+    let document: Document =
+        serde_yaml_ng::from_str(text).map_err(|e| Error::new(codes::YAML_001, e.to_string()))?;
+    for (i, source) in document.sources.iter().enumerate() {
+        let check = |value: &str, field: &str| {
+            let literal = value.replace("$${package.version}", "");
+            if literal.contains(VERSION) && literal.split(VERSION).any(|part| part.contains(old)) {
+                return Err(Error::new(
+                    codes::INIT_001,
+                    format!("source template also contains the old version '{old}'. Review the literal part before bumping"),
+                ).at(format!("sources[{i}].{field}")));
+            }
+            Ok(())
+        };
+        check(&source.name, "name")?;
+        for (j, locator) in source.locators.iter().enumerate() {
+            if let Some(url) = &locator.url {
+                let path = url.split_once("://").map_or(url.as_str(), |(_, rest)| {
+                    rest.split_once('/').map_or("", |(_, path)| path)
+                });
+                check(path, &format!("locators[{j}].url"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn replace_url_versions(text: &str, old: &str, new: &str) -> String {

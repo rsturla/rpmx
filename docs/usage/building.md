@@ -175,9 +175,16 @@ locators still resolve against the original recipe directory. It writes each
 changed file atomically. If the new recipe does not parse back to the
 requested version, it refuses to write. For split recipes, each rename
 is atomic but a crash can interrupt the sequence. Run automated bumps
-in a clean disposable checkout and discard incomplete results. A 404 or digest failure leaves the
-recipe unchanged. Flow-style locators and URLs outside `sources:` are not
+in a clean disposable checkout and discard incomplete results. A 404 or
+digest failure leaves the recipe unchanged. Flow-style locators and URLs outside `sources:` are not
 rewritten; edit those by hand.
+
+Use `${package.version}` for each reference to the changing version.
+For example, use `v${package.version}/tool-${package.version}.tar.gz`.
+A bump rejects a templated name or URL path that also contains the old
+version literally. Review fixed strings that happen to match it and update
+such recipes manually. This check also applies to `--no-fetch`. That flag
+leaves the previous digests in place. Refresh them before using the recipe.
 
 For a recipe with one source and one Git locator, first verify the
 upstream release and obtain its full commit ID. Then run
@@ -193,7 +200,7 @@ mirrors by hand. Git archives exclude submodule contents. Declare required
 submodules as separate pinned sources. Check literal source names for
 obsolete versions because Git archive prefixes depend on the source name.
 Versions for bump and source templates use ASCII letters, digits and
-`.`, `_`, `+`, `~` or `^`. A lone dot or double dot is invalid.
+`.`, `_`, `+`, `~` or `^`. A lone dot and any version containing `..` are invalid.
 
 ---
 
