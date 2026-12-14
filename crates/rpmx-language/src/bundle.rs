@@ -13,6 +13,8 @@ use rpmx_base::hash::sha512_hex;
 use crate::model::{Build, Maintainer, Package, RecipeDependencies, RecipeFragment};
 use crate::{parse_recipe, Recipe};
 
+pub mod transaction;
+
 const DEFAULTS_FILE: &str = "rpmx-defaults.yaml";
 
 /// One file in a recipe bundle.
@@ -102,7 +104,12 @@ struct Merged {
 
 /// Load a recipe, following `include:` entries relative to each file.
 pub fn load_recipe_bundle(path: impl AsRef<Path>) -> Result<RecipeBundle> {
-    let requested = path.as_ref();
+    let root = recipe_root(path.as_ref())?;
+    let _lock = transaction::read_lock(&root)?;
+    load_unlocked(root)
+}
+
+fn recipe_root(requested: &Path) -> Result<PathBuf> {
     let root = std::fs::canonicalize(requested).map_err(|error| {
         Error::new(
             codes::INCLUDE_001,
@@ -117,6 +124,10 @@ pub fn load_recipe_bundle(path: impl AsRef<Path>) -> Result<RecipeBundle> {
         )
         .at(root.display().to_string()));
     }
+    Ok(root)
+}
+
+fn load_unlocked(root: PathBuf) -> Result<RecipeBundle> {
     let root_dir = root
         .parent()
         .ok_or_else(|| Error::new(codes::INCLUDE_001, "the recipe has no parent directory"))?
