@@ -193,8 +193,10 @@ pub fn recover(path: &Path) -> Result<()> {
         return Err(error("expected a regular recovery journal"));
     }
     let journal: Journal =
-        serde_json::from_slice(&fs::read(pending).map_err(error)?).map_err(error)?;
-    let bundle = load_unlocked(root)?;
+        serde_json::from_slice(&fs::read(&pending).map_err(error)?).map_err(error)?;
+    let bundle = load_unlocked(root).map_err(|e| {
+        error(format!("cannot load interrupted recipe for recovery. Preserve {} and resolve the recipe error first. {e}", pending.display()))
+    })?;
     rollback(&bundle, &journal, &directory)
 }
 
@@ -313,8 +315,12 @@ mod tests {
         const CHILD: &str = "RPMX_TEST_INTERRUPT_BUNDLE";
         if let Some(file) = std::env::var_os(CHILD) {
             let bundle = load_recipe_bundle(file).unwrap();
+            let stop_after: usize = std::env::var("RPMX_TEST_INTERRUPT_AFTER")
+                .unwrap()
+                .parse()
+                .unwrap();
             commit_with(&bundle, &changes(&bundle), |index| {
-                if index == 0 {
+                if index == stop_after {
                     std::process::exit(87);
                 }
                 Ok(())
@@ -322,6 +328,12 @@ mod tests {
             .unwrap();
             panic!("did not interrupt the writer");
         }
+        for index in [0, 1] {
+            check_interrupted_commit(CHILD, index);
+        }
+    }
+
+    fn check_interrupted_commit(child: &str, index: usize) {
         let dir = tempfile::tempdir().unwrap();
         let root = fixture(dir.path());
         let before = load_recipe_bundle(&root).unwrap();
@@ -330,7 +342,8 @@ mod tests {
                 "--exact",
                 "bundle::transaction::tests::interrupted_commit_blocks_readers_until_recovery",
             ])
-            .env(CHILD, &root)
+            .env(child, &root)
+            .env("RPMX_TEST_INTERRUPT_AFTER", index.to_string())
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(87));
@@ -342,7 +355,17 @@ mod tests {
         assert!(commit(&before, &changes(&before)).is_err());
         let fragment = dir.path().join("sub/sources.yaml");
         let original = fs::read_to_string(&fragment).unwrap();
-        assert!(original.contains(&"0".repeat(128)));
+        let expected = if index == 0 { "0" } else { "1" };
+        assert!(original.contains(&expected.repeat(128)));
+        let other = dir.path().join("other.yaml");
+        fs::copy(&root, &other).unwrap();
+        assert!(load_recipe_bundle(&other)
+            .unwrap_err()
+            .message
+            .contains("--recover"));
+        fs::write(&fragment, "sources: [").unwrap();
+        assert!(recover(&root).unwrap_err().message.contains(PENDING));
+        assert!(root.with_file_name(PENDING).exists());
         fs::write(&fragment, format!("{original}# manual change\n")).unwrap();
         assert!(recover(&root).unwrap_err().message.contains("Refusing"));
         assert!(fs::read_to_string(&root).unwrap().contains("'1.1'"));
