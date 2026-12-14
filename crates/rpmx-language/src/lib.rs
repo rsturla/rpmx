@@ -61,7 +61,8 @@ pub fn parse_recipe(text: &str) -> Result<Recipe> {
 /// A version substituted in a URL must stay within a single path segment.
 pub fn validate_source_version(version: &str) -> Result<()> {
     if version.is_empty()
-        || matches!(version, "." | "..")
+        || version == "."
+        || version.contains("..")
         || !version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._+~^".contains(&b))
