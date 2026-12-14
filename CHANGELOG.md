@@ -5,6 +5,11 @@ does not promise a stable schema or CLI yet.
 
 ## Unreleased
 
+- Source names and locator URLs now expand `${package.version}` at load time.
+  Other unescaped template variables in these fields are errors. Git bumps
+  require `--git-commit` and a single source with one Git locator. A new
+  commit at the same version increments the numeric release.
+
 - Named source and installed-package cases can declare `optional: true`.
   Mandatory cases still run by default. Build, rebuild and test accept
   `--include-optional-tests`; an explicit installed-case name also selects an

@@ -27,6 +27,10 @@ pub fn parse_recipe(text: &str) -> Result<Recipe> {
     // Acquisition precedes matrix expansion. Keep the scope independent of
     // the target, executor and downstream metadata.
     let version = &recipe.package.version;
+    let scope = std::collections::BTreeMap::from([(
+        "package.version".into(),
+        serde_json::Value::from(version.as_str()),
+    )]);
     let mut expanded = false;
     for source in &mut recipe.sources {
         let urls = source.locators.iter_mut().filter_map(|l| l.url.as_mut());
@@ -35,16 +39,21 @@ pub fn parse_recipe(text: &str) -> Result<Recipe> {
                 continue;
             }
             validate_source_version(version)?;
-            let scope = std::collections::BTreeMap::from([(
-                "package.version".into(),
-                serde_json::Value::from(version.as_str()),
-            )]);
             *field = template::expand_string(field, &scope)?;
             expanded = true;
         }
     }
     if expanded {
         plan::validate_sources(&recipe)?;
+        let mut names = std::collections::BTreeSet::new();
+        for source in &recipe.sources {
+            if !names.insert(&source.name) {
+                return Err(rpmx_base::error::Error::new(
+                    codes::SOURCE_002,
+                    format!("duplicate expanded source name '{}'", source.name),
+                ));
+            }
+        }
     }
     Ok(recipe)
 }
