@@ -302,7 +302,7 @@ fn check_git_bump(format: &str, split: bool) {
         git(&["rev-parse", "HEAD"])
     };
     let first = snapshot("release");
-    let second = snapshot("refresh");
+    let second = snapshot("refresh").to_ascii_uppercase();
     let original = RECIPE
         .replace("kind: archive", "kind: git")
         .replace("name: probe.tar.gz", "name: probe-${package.version}")
@@ -342,6 +342,12 @@ fn check_git_bump(format: &str, split: bool) {
         assert!(!rpmx(&args).status.success());
         assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);
     }
+    let non_numeric = original.replace("release: '7'", "release: '7.custom'");
+    std::fs::write(&recipe, &non_numeric).unwrap();
+    let refresh = rpmx(&["bump", "1.0", path, "--git-commit", &first]);
+    assert!(!refresh.status.success());
+    assert_eq!(std::fs::read_to_string(&recipe).unwrap(), non_numeric);
+    std::fs::write(&recipe, &original).unwrap();
     let dry = rpmx(&["bump", "1.1", path, "--git-commit", &first, "--dry-run"]);
     assert!(dry.status.success(), "{dry:?}");
     assert_eq!(std::fs::read_to_string(&recipe).unwrap(), original);

@@ -160,7 +160,7 @@ pub fn load_recipe_bundle(path: impl AsRef<Path>) -> Result<RecipeBundle> {
         &mut files,
     )?;
 
-    let recipe = Recipe {
+    let mut recipe = Recipe {
         schema,
         package,
         metadata: merged.metadata.unwrap_or_default(),
@@ -179,7 +179,9 @@ pub fn load_recipe_bundle(path: impl AsRef<Path>) -> Result<RecipeBundle> {
     // file. This catches a fragment that is missing a required field.
     let canonical = serde_yaml_ng::to_string(&recipe)
         .map_err(|error| Error::new(codes::INCLUDE_003, error.to_string()))?;
-    let recipe = parse_recipe(&canonical)?;
+    // Only source fields need the expanded values. Keep the original merged
+    // representation for all other fields, including opaque metadata.
+    recipe.sources = parse_recipe(&canonical)?.sources;
 
     let tests: Vec<_> = recipe
         .tests
