@@ -173,7 +173,9 @@ version. It updates legacy literal `url:` lines inside `sources:`, then download
 each source from the updated locators and updates its digest. Relative file
 locators still resolve against the original recipe directory. It writes each
 changed file atomically. If the new recipe does not parse back to the
-requested version, it refuses to write. A 404 or digest failure leaves the
+requested version, it refuses to write. For split recipes, each rename
+is atomic but a crash can interrupt the sequence. Run automated bumps
+in a clean disposable checkout and discard incomplete results. A 404 or digest failure leaves the
 recipe unchanged. Flow-style locators and URLs outside `sources:` are not
 rewritten; edit those by hand.
 
@@ -186,7 +188,10 @@ not select tags or verify signers. Use `--dry-run` to inspect the diff.
 
 At the same version a new Git commit increments a numeric release.
 Git updates reject missing, abbreviated or unchanged pins, ambiguous
-source selections and `--no-fetch`. Update multi-source Git recipes by hand.
+source selections and `--no-fetch`. Update multi-source Git recipes and
+mirrors by hand. Git archives exclude submodule contents. Declare required
+submodules as separate pinned sources. Check literal source names for
+obsolete versions because Git archive prefixes depend on the source name.
 Versions for bump and source templates use ASCII letters, digits and
 `.`, `_`, `+`, `~` or `^`. A lone dot or double dot is invalid.
 
