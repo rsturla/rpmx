@@ -249,11 +249,32 @@ fn source_expansion_has_no_matrix_or_executor_scope() {
         assert!(rpmx_language::parse_recipe(&recipe).is_err());
     }
     let recipe = RECIPE.replace("probe.tar.gz", "probe-${package.version}");
-    assert!(rpmx_language::parse_recipe(&recipe.replace("1.0", "../bad")).is_err());
+    for version in ["", ".", "..", "../bad", "1.0/other", "1.0?query", "1.0-rc1"] {
+        assert!(rpmx_language::parse_recipe(&recipe.replace("1.0", version)).is_err());
+    }
+    for version in ["1.2~rc1", "1.2^git", "2026f", "1.2+extra_1"] {
+        rpmx_language::parse_recipe(&recipe.replace("1.0", version)).unwrap();
+    }
+    let collision = recipe.replace(
+        "outputs:",
+        &format!(
+            "  - name: probe-1.0\n    kind: archive\n    digest: sha512:{}\noutputs:",
+            "0".repeat(128)
+        ),
+    );
+    assert!(rpmx_language::parse_recipe(&collision)
+        .unwrap_err()
+        .message
+        .contains("duplicate expanded source name"));
 }
 
 #[test]
 fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
+    check_git_bump("--object-format=sha1", false);
+    check_git_bump("--object-format=sha256", true);
+}
+
+fn check_git_bump(format: &str, split: bool) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let git = |args: &[&str]| {
@@ -265,7 +286,7 @@ fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     };
-    git(&["init", "-q"]);
+    git(&["init", "-q", format]);
     let snapshot = |msg: &str| {
         std::fs::write(root.join("file"), msg).unwrap();
         git(&["add", "file"]);
@@ -295,6 +316,20 @@ fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
             ),
         );
     let recipe = root.join("package.yaml");
+    let mut owner = recipe.clone();
+    let original = if split {
+        owner = root.join("sources.yaml");
+        let (head, rest) = original.split_once("sources:\n").unwrap();
+        let (sources, outputs) = rest.split_once("outputs:\n").unwrap();
+        std::fs::write(
+            &owner,
+            format!("sources:\n{sources}metadata:\n  commit: untouched\n  digest: unchanged\n"),
+        )
+        .unwrap();
+        format!("{head}include: [sources.yaml]\noutputs:\n{outputs}")
+    } else {
+        original
+    };
     let path = recipe.to_str().unwrap();
     std::fs::write(&recipe, &original).unwrap();
     for extra in [
@@ -315,8 +350,12 @@ fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
         assert!(output.status.success(), "{output:?}");
         let loaded = rpmx_core::load_recipe(&recipe).unwrap();
         assert_eq!(loaded.package.release, release);
+        if split {
+            assert_eq!(loaded.metadata["commit"], "untouched");
+            assert_eq!(loaded.metadata["digest"], "unchanged");
+        }
         assert_eq!(loaded.sources[0].name, "probe-1.1");
-        assert!(std::fs::read_to_string(&recipe)
+        assert!(std::fs::read_to_string(&owner)
             .unwrap()
             .contains(&format!("commit: '{commit}' # verified")));
         let fetch = rpmx(&[
@@ -330,4 +369,34 @@ fn git_bump_requires_new_commit_and_rehashes_the_pinned_tree() {
     assert!(!rpmx(&["bump", "1.2", path, "--git-commit", &second])
         .status
         .success());
+}
+
+#[test]
+fn bump_ignores_version_fields_inside_a_description() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("package.yaml");
+    let description = "  description: |\n    version: fixed\n    release: fixed\n";
+    std::fs::write(
+        &file,
+        RECIPE.replace("  license:", &format!("{description}  license:")),
+    )
+    .unwrap();
+    let output = rpmx(&["bump", "1.1", file.to_str().unwrap(), "--no-fetch"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(std::fs::read_to_string(file).unwrap().contains(description));
+}
+
+#[test]
+fn refuses_to_write_a_digest_to_metadata_instead_of_the_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("package.yaml");
+    let original = RECIPE.replace("    digest:", "    'digest':").replace(
+        "kind: https\n        url: https://example.invalid/probe-1.0.tar.gz",
+        "kind: file\n        path: input",
+    ) + "metadata:\n  digest: untouched\n";
+    std::fs::write(directory.path().join("input"), "new input").unwrap();
+    std::fs::write(&file, &original).unwrap();
+    let output = rpmx(&["bump", "1.1", file.to_str().unwrap()]);
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), original);
 }

@@ -152,7 +152,7 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
             let cache = default_cache()?;
             let updated = update_digests(
                 texts.get(sources_path).expect("source text").clone(),
-                &parsed.recipe.sources,
+                &mut parsed.recipe.sources,
                 base,
                 &cache,
             )?;
@@ -170,17 +170,19 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
                 },
             )?;
             texts.insert(sources_path.to_path_buf(), updated);
-            parsed = rpmx_core::load_recipe_bundle(&candidate_path)?;
+            // A block scalar or metadata can also contain a "digest:" line.
+            // Check the actual parsed fields before committing any text edits.
+            let staged = rpmx_core::load_recipe_bundle(&candidate_path)?;
+            let as_value = |recipe: &rpmx_language::Recipe| {
+                serde_json::to_value(recipe).map_err(|e| Error::new(codes::INIT_001, e.to_string()))
+            };
+            if as_value(&staged.recipe)? != as_value(&parsed.recipe)? {
+                return Err(Error::new(
+                    codes::INIT_001,
+                    "staged source digests do not match the fetched bytes",
+                ));
+            }
         }
-    }
-    if parsed.recipe.package.version != args.version {
-        return Err(Error::new(
-            codes::INIT_001,
-            format!(
-                "the rewritten recipe parses version '{}', not '{}'; refusing to write",
-                parsed.recipe.package.version, args.version
-            ),
-        ));
     }
 
     let mut changed: Vec<(std::path::PathBuf, String)> = Vec::new();
@@ -241,26 +243,22 @@ pub fn run(args: BumpArgs) -> Result<(), Error> {
 
 fn update_digests(
     text: String,
-    sources: &[rpmx_core::model::Source],
+    sources: &mut [rpmx_core::model::Source],
     base: &Path,
     cache: &Path,
 ) -> Result<String, Error> {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let digest_lines: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.trim_start().starts_with("digest:"))
-        .map(|(index, _)| index)
-        .collect();
+    let digest_lines = source_fields(&lines, "digest:");
     if digest_lines.len() != sources.len() {
         return Err(Error::new(
             codes::INIT_001,
             "cannot match every source to its digest line; update the recipe by hand",
         ));
     }
-    for (source, index) in sources.iter().zip(digest_lines) {
+    for (source, index) in sources.iter_mut().zip(digest_lines) {
         let digest = rpmx_core::fetch::fetch_digest(source, base, cache)?;
         lines[index] = replace_scalar(&lines[index], "digest", &digest);
+        source.digest = digest;
     }
     Ok(lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
 }
@@ -293,44 +291,69 @@ fn git_update<'a>(
     if !has_git && requested.is_none() {
         return Ok(None);
     }
-    let error = || {
-        Error::new(
-            codes::INIT_001,
-            "Git bump requires one source with one Git locator and --git-commit <new full commit>",
-        )
-    };
+    let invalid = |message: &str| Error::new(codes::INIT_001, message.to_owned());
     let [source] = recipe.sources.as_slice() else {
-        return Err(error());
+        return Err(invalid(&format!(
+            "Git bump requires one source, found {}. Update these pins manually",
+            recipe.sources.len()
+        )));
     };
     let [locator] = source.locators.as_slice() else {
-        return Err(error());
+        return Err(invalid(&format!(
+            "Git bump requires one locator for '{}', found {}",
+            source.name,
+            source.locators.len()
+        )));
     };
-    let commit = requested.ok_or_else(error)?;
-    if locator.kind != "git"
-        || !matches!(commit.len(), 40 | 64)
-        || !commit.bytes().all(|b| b.is_ascii_hexdigit())
-        || locator
-            .commit
-            .as_deref()
-            .is_none_or(|old| old.eq_ignore_ascii_case(commit))
+    if locator.kind != "git" {
+        return Err(invalid("--git-commit requires a Git locator"));
+    }
+    let commit = requested.ok_or_else(|| invalid("refusing to reuse the old Git pin. Supply --git-commit with the verified release commit"))?;
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(
+            "--git-commit requires a full 40- or 64-digit hexadecimal commit ID",
+        ));
+    }
+    if locator
+        .commit
+        .as_deref()
+        .is_none_or(|old| old.eq_ignore_ascii_case(commit))
     {
-        return Err(error());
+        return Err(invalid(
+            "Git bump requires an existing pin and a different replacement commit",
+        ));
     }
     Ok(Some(commit))
 }
 
+// Limit block-style edits to the sources section. A sequence may start
+// at column zero. Other top-level keys end the section.
+fn source_fields(lines: &[String], key: &str) -> Vec<usize> {
+    let mut result = Vec::new();
+    let mut in_sources = false;
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with("- ") {
+            in_sources = line.split('#').next().unwrap_or_default().trim_end() == "sources:";
+        }
+        if in_sources && line.trim_start().starts_with(key) {
+            result.push(index);
+        }
+    }
+    result
+}
+
 fn replace_git_commit(text: &str, commit: &str) -> Result<String, Error> {
     let mut lines: Vec<_> = text.lines().map(String::from).collect();
-    let mut candidates = lines
-        .iter_mut()
-        .filter(|l| l.trim_start().starts_with("commit:"));
-    let line = candidates
-        .next()
-        .ok_or_else(|| Error::new(codes::INIT_001, "expected a block-style Git commit"))?;
-    if candidates.next().is_some() {
-        return Err(Error::new(codes::INIT_001, "ambiguous Git commit fields"));
-    }
-    *line = replace_scalar(line, "commit", commit);
+    let [index] = source_fields(&lines, "commit:")[..] else {
+        return Err(Error::new(
+            codes::INIT_001,
+            "expected one block-style Git commit in sources",
+        ));
+    };
+    lines[index] = replace_scalar(&lines[index], "commit", commit);
     Ok(lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" })
 }
 
@@ -338,16 +361,24 @@ fn replace_version(text: &str, old: &str, new: &str, release: &str) -> Result<St
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut in_package = false;
     let mut replaced = false;
+    let mut field_indent = None;
     for line in &mut lines {
         let trimmed = line.trim_start();
         if !line.starts_with(' ') && trimmed.ends_with(':') {
             in_package = trimmed == "package:";
             continue;
         }
-        if in_package && trimmed.starts_with("version:") {
+        if !in_package || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if indent != *field_indent.get_or_insert(indent) {
+            continue;
+        }
+        if trimmed.starts_with("version:") {
             *line = replace_scalar(line, "version", new);
             replaced = true;
-        } else if in_package && trimmed.starts_with("release:") {
+        } else if trimmed.starts_with("release:") {
             *line = replace_scalar(line, "release", release);
         }
     }
@@ -390,21 +421,13 @@ fn replace_scalar(line: &str, key: &str, value: &str) -> String {
 }
 
 fn replace_url_versions(text: &str, old: &str, new: &str) -> String {
-    let mut in_sources = false;
-    text.lines()
-        .map(|line| {
-            if !line.starts_with(' ') && line.trim_end().ends_with(':') {
-                in_sources = line.trim_end() == "sources:";
-            }
-            if in_sources && line.trim_start().starts_with("url:") && !line.contains("${") {
-                line.replace(old, new)
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + if text.ends_with('\n') { "\n" } else { "" }
+    let mut lines: Vec<_> = text.lines().map(String::from).collect();
+    for index in source_fields(&lines, "url:") {
+        if !lines[index].contains("${") {
+            lines[index] = lines[index].replace(old, new);
+        }
+    }
+    lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" }
 }
 
 fn render_diff(old: &str, new: &str) -> String {

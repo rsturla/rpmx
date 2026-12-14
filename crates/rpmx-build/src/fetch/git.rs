@@ -39,7 +39,13 @@ pub(crate) fn git_archive(
         })?;
     let scratch = scratch.path();
     let result = (|| {
-        run_git(scratch, &["init", "-q"])?;
+        // Match the pinned object format even when the user's Git default differs.
+        let format = if commit.len() == 64 {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        run_git(scratch, &["init", "-q", format])?;
         run_git(scratch, &["remote", "add", "origin", url])?;
         let fetch = std::process::Command::new("git")
             .arg("-C")
@@ -55,7 +61,7 @@ pub(crate) fn git_archive(
         }
         run_git(scratch, &["checkout", "-q", "--detach", commit])?;
         let head = git_output(scratch, &["rev-parse", "HEAD"])?;
-        if head.trim() != commit {
+        if !head.trim().eq_ignore_ascii_case(commit) {
             return Err(Error::new(
                 codes::FETCH_004,
                 format!(

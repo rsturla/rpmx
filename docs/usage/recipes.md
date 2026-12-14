@@ -432,7 +432,8 @@ sources:
 - Source names and locator URLs accept `${package.version}`. rpmx expands
   them when it loads the recipe, before it fetches any sources. All matrix
   cells use the same source. Other variables are unavailable in these fields.
-  Keep digests and Git commits literal. The original files retain the templates.
+  Template both the filename and the URL when both contain a version.
+  `bump` leaves literal filenames unchanged. Keep digests and Git commits literal. The original files retain the templates.
 - For Git, set `kind: git` on the source and locator. Set `url` to the upstream
   repository and `commit` to the full commit ID. The digest covers the
   deterministic archive, including its source name prefix.
