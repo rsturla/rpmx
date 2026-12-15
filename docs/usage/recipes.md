@@ -193,6 +193,12 @@ The inline `packages` are merged with everything the recipe needs.
 If `build.root` is absent, `--profile FILE` supplies the root. If neither is
 present, `build`/`test` fail with `RPMX-ROOT-016`.
 
+Before it assigns files to outputs, rpmx omits `/usr/share/info/dir` from
+binary RPMs. This file is the shared GNU Info menu. A staged copy contains
+only the entries from that build and can conflict with other packages.
+The file stays in the stage. Other Info files, including `index.info`,
+follow the usual output rules.
+
 The first output is always the main package. It receives every staged file
 that no later output claims, matching Wolfi/melange and keeping the recipe
 focused on the build plus the deliberate subpackage splits. File presets are

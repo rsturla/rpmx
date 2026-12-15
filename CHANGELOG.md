@@ -5,6 +5,9 @@ does not promise a stable schema or CLI yet.
 
 ## Unreleased
 
+- Binary RPMs omit the shared GNU Info menu at `/usr/share/info/dir`.
+  Recipes no longer need to remove this file after installation.
+
 - Source names and locator URLs now expand `${package.version}` at load time.
   Other unescaped template variables in these fields are errors. Git bumps
   require `--git-commit`. Repeat `--git-commit NAME=COMMIT` to change
