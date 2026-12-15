@@ -148,6 +148,39 @@ fn binary_package_prepares_one_package_per_output() {
 }
 
 #[test]
+fn binary_packages_omit_only_the_shared_info_directory_index() {
+    let stage = common::stage();
+    let info = stage.path().join("usr/share/info");
+    fs::create_dir(&info).unwrap();
+    for name in ["dir", "demo.info", "index.info"] {
+        fs::write(info.join(name), name).unwrap();
+    }
+
+    // Exercise both the main output fallback and an explicit @info split.
+    for (pattern, owner) in [("/usr/share/doc/**", 0), ("@info", 1)] {
+        let (recipe, plan) = common::load(&RECIPE.replace("/usr/share/doc/**", pattern));
+        let packages = prepare_binary_packages(BinaryPackageOptions {
+            recipe: &recipe,
+            cell: &plan.cells[0],
+            stage: stage.path(),
+            arch: "x86_64",
+            source_date_epoch: 1_700_000_000,
+            bundled: &rpmx_components::Inventory::empty(),
+        })
+        .expect("prepare RPMs");
+
+        assert!(packages.iter().all(|package| package
+            .files
+            .iter()
+            .all(|file| file.path != "/usr/share/info/dir")));
+        for manual in ["/usr/share/info/demo.info", "/usr/share/info/index.info"] {
+            assert!(packages[owner].files.iter().any(|file| file.path == manual));
+        }
+    }
+    assert_eq!(fs::read(info.join("dir")).unwrap(), b"dir");
+}
+
+#[test]
 fn lock_records_builtin_step_digests() {
     let yaml = r#"
 schema: 2

@@ -20,7 +20,9 @@ pub struct BinaryPackageOptions<'a> {
 pub fn prepare_binary_packages(
     options: BinaryPackageOptions<'_>,
 ) -> Result<Vec<BinaryPackageSpec>> {
-    let staged = package::scan_stage(options.stage)?;
+    let mut staged = package::scan_stage(options.stage)?;
+    // install-info builds a system-wide menu. Each stage contains only its own entries.
+    staged.retain(|file| file.path != "/usr/share/info/dir");
     let target = rpmx_base::arch::Arch::parse(options.arch)?;
     for file in &staged {
         if let Some(info) = crate::elf::inspect(&file.data) {
