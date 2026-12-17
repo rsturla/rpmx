@@ -561,6 +561,33 @@ The standard build systems have individual reusable steps:
 | CMake | `cmake/configure`, `cmake/build`, `cmake/check`, `cmake/install` |
 | Meson | `meson/setup`, `meson/compile`, `meson/test`, `meson/install` |
 | Python | `python/build-wheel`, `python/install-wheel` |
+| GNU projects | `git/gnulib-bootstrap` |
+
+Use `git/gnulib-bootstrap` for GNU projects that need gnulib before configure.
+
+```yaml
+build:
+  pipeline:
+    - uses: git/gnulib-bootstrap
+      with:
+        tarball-version: ${package.version}
+        bootstrap-args: [--no-git, --skip-po]
+    - uses: autotools/configure
+```
+
+The step requires Git, coreutils and gnulib in the locked build root.
+It uses the local repository at `$PREFIX/share/gnulib/repo`.
+It permits only the Git file protocol. It has no remote URL input.
+
+- A Git checkout with a gnulib submodule must have its recorded commit in the local repository.
+- An rpmx Git archive has no Git index. It uses the packaged snapshot by default.
+  To select another revision, register a pinned source with extraction destination `gnulib`.
+- The step writes `.tarball-version` only if you supply `tarball-version`.
+- The step runs `./bootstrap` with the specified arguments. If only `./autogen.sh` exists, omit `bootstrap-args`.
+
+For a custom step, use `${inputs.args...}` as a complete `argv` element.
+This passes each string in the list as one argument, including spaces.
+Without `...`, rpmx joins the list into a single string.
 
 The Python steps support a build interpreter and a different installation
 interpreter. This is useful for pure Python wheels in matrix builds:

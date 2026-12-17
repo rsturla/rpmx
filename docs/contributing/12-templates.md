@@ -43,6 +43,8 @@ The scope is layered. A recipe sees `package.*`, `profile.*`, `arch`, `target`, 
 
 A `list<string>` input may be bound to a list value directly (for example `args: "${inputs.args}"` inside a bundle). String interpolation always produces a string and is never used to build a list.
 
+In a step definition, use `${inputs.args...}` as a whole `run.argv` entry to pass each string in the list as a separate argument. Spaces within an argument are preserved. An empty list contributes no arguments. The expanded command must contain at least one entry.
+
 The short forms `${name}`, `${epoch}`, `${version}` and `${release}` are aliases for `package.*`. They exist because dependency strings read better as `foo = ${version}-${release}`.
 
 ## 3. User variables

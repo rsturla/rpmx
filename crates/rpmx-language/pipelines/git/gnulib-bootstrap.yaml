@@ -1,0 +1,62 @@
+name: git/gnulib-bootstrap
+version: 1
+summary: Bootstrap a GNU project from the packaged gnulib repository
+inputs:
+  tarball-version:
+    type: string
+    default: ""
+  bootstrap-args:
+    type: list<string>
+    default: []
+needs:
+  packages: [coreutils, git, gnulib]
+run:
+  cwd: "${source.dir}"
+  env:
+    TARBALL_VERSION: "${inputs.tarball-version}"
+    GIT_ALLOW_PROTOCOL: file
+    GIT_CONFIG_GLOBAL: /dev/null
+    GIT_CONFIG_NOSYSTEM: "1"
+  argv:
+    - sh
+    - -eu
+    - -c
+    - |
+      if test -n "$TARBALL_VERSION"; then
+        printf '%s\n' "$TARBALL_VERSION" > .tarball-version
+      fi
+
+      export GNULIB_URL="file://$PREFIX/share/gnulib/repo"
+      export GNULIB_SRCDIR="$PWD/gnulib"
+      entry=
+      if test -e .git; then
+        entry=$(git ls-files --stage -- gnulib)
+      fi
+      case "$entry" in
+        "160000 "*)
+          # The submodule name can differ from its path. Keep .gitmodules intact.
+          key=$(git config -f .gitmodules --name-only --get-regexp '^submodule\..*\.path$' '^gnulib$')
+          git -c "${key%.path}.url=$GNULIB_URL" submodule update --init --checkout -- gnulib
+          test "$(git -C gnulib rev-parse HEAD)" = "$(git rev-parse :gnulib)"
+          ;;
+        *)
+          # A Git archive can contain an empty submodule directory.
+          if ! test -f gnulib/gnulib-tool; then
+            git clone -q "$GNULIB_URL" gnulib
+          fi
+          ;;
+      esac
+      test -f gnulib/gnulib-tool || { echo "Incomplete gnulib source tree" >&2; exit 1; }
+
+      if test -f ./bootstrap; then
+        chmod +x ./bootstrap
+        exec ./bootstrap "$@"
+      fi
+      if test "$#" -ne 0; then
+        echo "bootstrap-args requires ./bootstrap" >&2
+        exit 1
+      fi
+      chmod +x ./autogen.sh
+      exec ./autogen.sh
+    - git/gnulib-bootstrap
+    - "${inputs.bootstrap-args...}"

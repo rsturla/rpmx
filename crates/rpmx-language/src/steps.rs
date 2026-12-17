@@ -87,6 +87,10 @@ const BUILTINS: &[(&str, &str)] = &[
     ("go/test", include_str!("../pipelines/go/test.yaml")),
     ("go/vendor", include_str!("../pipelines/go/vendor.yaml")),
     (
+        "git/gnulib-bootstrap",
+        include_str!("../pipelines/git/gnulib-bootstrap.yaml"),
+    ),
+    (
         "cargo/vendor",
         include_str!("../pipelines/cargo/vendor.yaml"),
     ),
@@ -552,7 +556,32 @@ fn render_run(
             }
             let mut expanded = Vec::with_capacity(argv.len());
             for arg in argv {
+                // An explicit spread keeps each list item in one argument.
+                if let Some(key) = arg.strip_prefix("${").and_then(|s| s.strip_suffix("...}")) {
+                    let value = scope.get(key).ok_or_else(|| {
+                        Error::new(codes::STEP_015, format!("unknown input '{key}'"))
+                    })?;
+                    let Value::Array(items) = value else {
+                        return Err(Error::new(
+                            codes::STEP_016,
+                            format!("{arg} requires a list"),
+                        ));
+                    };
+                    for item in items {
+                        let value = item.as_str().ok_or_else(|| {
+                            Error::new(codes::STEP_016, format!("{arg} requires strings"))
+                        })?;
+                        expanded.push(value.to_owned());
+                    }
+                    continue;
+                }
                 expanded.push(template::expand_inputs(arg, scope)?);
+            }
+            if expanded.is_empty() {
+                return Err(Error::new(
+                    codes::STEP_017,
+                    format!("step '{name}' has an empty argv"),
+                ));
             }
             let command = expanded.remove(0);
             Ok((command, expanded))
@@ -909,6 +938,166 @@ mod tests {
         assert!(script.contains("cd \"build\""), "{script}");
         assert!(script.contains("\"../configure\""), "{script}");
         assert!(script.contains("--enable-kernel=4.4"), "{script}");
+    }
+
+    #[test]
+    fn argv_spread_rejects_invalid_inputs_and_empty_commands() {
+        let run: Run = serde_yaml_ng::from_str(r#"argv: ["${inputs.args...}"]"#).unwrap();
+        let error = |scope| render_run(&run, &scope, "test").unwrap_err().code;
+        assert_eq!(error(BTreeMap::new()), codes::STEP_015);
+        for (value, expected) in [
+            (serde_json::json!("scalar"), codes::STEP_016),
+            (serde_json::json!(["ok", 1]), codes::STEP_016),
+            (serde_json::json!([]), codes::STEP_017),
+        ] {
+            assert_eq!(
+                error(BTreeMap::from([("inputs.args".into(), value)])),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn gnulib_bootstrap_runs_offline() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let repo = dir.join("share/gnulib/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |path: &Path, args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .current_dir(path)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("gnulib-tool"), "fixture").unwrap();
+        git(&repo, &["add", "gnulib-tool"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        );
+        let run = |with: Option<&BTreeMap<String, Value>>| {
+            let step = resolve("git/gnulib-bootstrap", None, with, false).unwrap();
+            std::process::Command::new(step.command)
+                .args(step.args)
+                .current_dir(dir)
+                .envs(step.env)
+                .env("PREFIX", dir)
+                .status()
+                .unwrap()
+                .success()
+        };
+        std::fs::write(
+            dir.join("autogen.sh"),
+            "#!/bin/sh\ntest -f gnulib/gnulib-tool\n",
+        )
+        .unwrap();
+        std::fs::create_dir(dir.join("gnulib")).unwrap();
+        assert!(run(None));
+        let inputs = BTreeMap::from([
+            ("tarball-version".into(), serde_json::json!("1.2")),
+            (
+                "bootstrap-args".into(),
+                serde_json::json!(["--skip-po", "two words"]),
+            ),
+        ]);
+        assert!(!run(Some(&inputs)));
+        std::fs::write(
+            dir.join("bootstrap"),
+            r#"#!/bin/sh
+test "$GIT_ALLOW_PROTOCOL" = file &&
+test "$(cat .tarball-version)" = 1.2 &&
+test "$1" = --skip-po && test "$2" = 'two words' && test "$#" = 2
+"#,
+        )
+        .unwrap();
+        assert!(run(Some(&inputs)));
+        // A registered archive takes precedence over the packaged snapshot.
+        std::fs::remove_dir_all(dir.join("gnulib")).unwrap();
+        std::fs::create_dir(dir.join("gnulib")).unwrap();
+        std::fs::write(dir.join("gnulib/partial"), "incomplete").unwrap();
+        assert!(!run(Some(&inputs)));
+        std::fs::write(dir.join("gnulib/gnulib-tool"), "registered").unwrap();
+        assert!(run(Some(&inputs)));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("gnulib/gnulib-tool")).unwrap(),
+            "registered"
+        );
+
+        // Restore a gitlink from the packaged repository, then request a missing pin.
+        std::fs::remove_dir_all(dir.join("gnulib")).unwrap();
+        git(dir, &["init", "-q"]);
+        git(
+            dir,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                "--name",
+                "vendor.gnu",
+                repo.to_str().unwrap(),
+                "gnulib",
+            ],
+        );
+        git(dir, &["submodule", "deinit", "-f", "gnulib"]);
+        std::fs::remove_dir_all(dir.join(".git/modules/vendor.gnu")).unwrap();
+        git(
+            dir,
+            &[
+                "submodule",
+                "set-url",
+                "gnulib",
+                "https://example.invalid/gnulib",
+            ],
+        );
+        let modules = dir.join(".gitmodules");
+        let original = std::fs::read(&modules).unwrap();
+        assert!(run(Some(&inputs)));
+        assert_eq!(std::fs::read(&modules).unwrap(), original);
+        git(
+            dir,
+            &[
+                "update-index",
+                "--cacheinfo",
+                "160000,1111111111111111111111111111111111111111,gnulib",
+            ],
+        );
+        assert!(!run(Some(&inputs)));
+        std::fs::write(dir.join(".git/index"), "invalid").unwrap();
+        assert!(!run(Some(&inputs)));
+
+        let remote = BTreeMap::from([(
+            "gnulib-url".into(),
+            serde_json::json!("https://example.org"),
+        )]);
+        assert!(resolve("git/gnulib-bootstrap", None, Some(&remote), false).is_err());
+    }
+
+    #[test]
+    fn gnulib_bootstrap_declares_its_tools() {
+        let step = resolve("git/gnulib-bootstrap", None, None, false).expect("step");
+        for package in ["coreutils", "git", "gnulib"] {
+            assert!(
+                step.needs_packages.iter().any(|need| need == package),
+                "missing dependency {package}"
+            );
+        }
     }
 
     #[test]
