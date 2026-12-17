@@ -1026,6 +1026,36 @@ test "$1" = --skip-po && test "$2" = 'two words' && test "$#" = 2
         )
         .unwrap();
         assert!(run(Some(&inputs)));
+        // A project without a Git index can request a historical pin.
+        let first = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let first = String::from_utf8(first.stdout).unwrap();
+        std::fs::write(repo.join("gnulib-tool"), "newer").unwrap();
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-qam",
+                "newer",
+            ],
+        );
+        std::fs::remove_dir_all(dir.join("gnulib")).unwrap();
+        let mut selected = inputs.clone();
+        selected.insert("gnulib-commit".into(), serde_json::json!(first.trim()));
+        assert!(run(Some(&selected)));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("gnulib/gnulib-tool")).unwrap(),
+            "fixture"
+        );
+        selected.insert("gnulib-commit".into(), serde_json::json!("HEAD"));
+        assert!(!run(Some(&selected)));
         // A registered archive takes precedence over the packaged snapshot.
         std::fs::remove_dir_all(dir.join("gnulib")).unwrap();
         std::fs::create_dir(dir.join("gnulib")).unwrap();

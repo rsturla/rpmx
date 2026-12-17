@@ -349,9 +349,24 @@ fn default_patch_strip() -> u32 {
     1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitHistory {
+    Shallow,
+    Full,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<GitHistory>,
+    #[serde(
+        default,
+        rename = "extra-commits",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub extra_commits: Vec<String>,
     pub name: String,
     pub kind: String,
     #[serde(default)]
