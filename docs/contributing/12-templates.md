@@ -14,6 +14,7 @@ No environment lookups, no shell, no network, no arithmetic, no filters, no cond
 
 | Variable | Type | Meaning |
 |---|---|---|
+| `${sources.<name>.commit}` | string | Full lowercase commit ID of a uniquely named Git source, available after source validation. |
 | `${package.name}` | string | Source package name. |
 | `${package.epoch}` | integer | Epoch. |
 | `${package.version}` | string | Version. |
@@ -37,7 +38,7 @@ No environment lookups, no shell, no network, no arithmetic, no filters, no cond
 | `${libdir}` | string | Library directory. |
 | `${jobs}` | string or `auto` | Parallelism. |
 
-The scope is layered. A recipe sees `package.*`, `profile.*`, `arch`, `target`, `cell.*`, `matrix.*` and `vars.*`. A step definition additionally sees `inputs.*` and the executor paths. A step cannot read `matrix.*` or `vars.*` directly; its inputs are the only channel, which is what makes a step reusable across recipes.
+The scope is layered. A recipe sees `sources.<name>.commit`, `package.*`, `profile.*`, `arch`, `target`, `cell.*`, `matrix.*` and `vars.*`. A step definition additionally sees `inputs.*` and the executor paths. A step cannot read `matrix.*` or `vars.*` directly; its inputs are the only channel, which is what makes a step reusable across recipes.
 
 `${profile.dist_tag}` is the normalized tag in effect (for example `.fc44`), whether it came from a profile or from `--dist-tag`; it is the empty string when no tag is in effect. The build-system counter is not a template variable: it is passed with `--build-release` and appears only through `${package.release}`.
 

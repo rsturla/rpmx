@@ -5,6 +5,8 @@ does not promise a stable schema or CLI yet.
 
 ## Unreleased
 
+- Recipes can read each Git source pin with `${sources.<name>.commit}`.
+
 - Binary RPMs omit the shared GNU Info menu at `/usr/share/info/dir`.
   Recipes no longer need to remove this file after installation.
 - Added `git/gnulib-bootstrap` for offline GNU builds. The step uses the

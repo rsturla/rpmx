@@ -81,6 +81,29 @@ pub(crate) fn base_scope_without_cell(
         "package.license".into(),
         Value::String(recipe.package.license.clone()),
     );
+    // A source may have several mirrors. Only expose an unambiguous pin,
+    // independent of source and locator order.
+    let mut names = BTreeSet::new();
+    for source in &recipe.sources {
+        let key = format!("sources.{}.commit", source.name);
+        if !names.insert(&source.name) {
+            scope.remove(&key);
+            continue;
+        }
+        if source.kind != "git" {
+            continue;
+        }
+        let mut pins = source
+            .locators
+            .iter()
+            .filter(|locator| locator.kind == "git")
+            .filter_map(|locator| locator.commit.as_deref());
+        if let Some(pin) = pins.next() {
+            if pins.all(|other| pin.eq_ignore_ascii_case(other)) {
+                scope.insert(key, Value::String(pin.to_ascii_lowercase()));
+            }
+        }
+    }
     scope.insert("arch".into(), Value::String(arch.to_string()));
     scope
 }
