@@ -819,6 +819,49 @@ tests:
     }
 
     #[test]
+    fn git_commit_templates_select_a_unique_named_pin() {
+        let source = |name: &str, pin: &str| -> crate::model::Source {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "kind": "git", "digest": format!("sha512:{}", "a".repeat(128)),
+                "locators": [{"kind": "git", "url": "https://example.org/repo", "commit": pin}]
+            }))
+            .unwrap()
+        };
+        let mut recipe = crate::parse_recipe(TEST_RECIPE).unwrap();
+        recipe.build.pipeline = vec![runs("echo ${sources.lib.v2.commit} ${sources.app.commit}")];
+        let app = source("app", &"a".repeat(40));
+        let mut lib = source("lib.v2", &"B".repeat(64));
+        lib.locators.push(lib.locators[0].clone());
+        recipe.sources = vec![app.clone(), lib.clone()];
+        for _ in 0..2 {
+            let result = plan(&recipe, "x86_64").unwrap();
+            assert_eq!(
+                result.cells[0].pipeline[0].args[1],
+                format!("echo {} {}", "b".repeat(64), "a".repeat(40))
+            );
+            recipe.sources.reverse();
+        }
+
+        let unknown = |recipe: &crate::Recipe| {
+            assert_eq!(
+                plan(recipe, "x86_64").unwrap_err().code,
+                rpmx_base::error::codes::TEMPLATE_005
+            );
+        };
+        recipe.sources.pop();
+        unknown(&recipe);
+        recipe.sources.push(lib.clone());
+        recipe.sources.push(lib);
+        unknown(&recipe);
+        recipe.sources.pop();
+        recipe.sources[1].locators[1].commit = Some("c".repeat(64));
+        unknown(&recipe);
+        recipe.sources[1].kind = "archive".into();
+        recipe.sources[1].locators.clear();
+        unknown(&recipe);
+    }
+
+    #[test]
     fn recipe_and_output_tests_keep_their_matrix_cell_identity() {
         let recipe = crate::parse_recipe(&OUTPUT_TEST_RECIPE
             .replace(

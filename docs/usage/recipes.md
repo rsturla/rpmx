@@ -443,6 +443,11 @@ sources:
 - For Git, set `kind: git` on the source and locator. Set `url` to the upstream
   repository and `commit` to the full commit ID. The digest covers the
   deterministic archive, including its source name prefix.
+- In build steps and tests, use `${sources.gnulib.commit}` for the Git source
+  named `gnulib`. Replace `gnulib` with the exact expanded source name.
+  Each source has its own lowercase commit ID. A reference fails during
+  planning if the name is missing or duplicated, the source is not Git,
+  or the Git locators do not agree on a single commit.
 - `digest` is `sha512:` (128 hex) or `sha256:` (64 hex). The algorithm is
   recorded and verified.
 - Locator kinds implemented today: `https`, `file`, `git`, `go-module`.
@@ -580,7 +585,9 @@ It uses the local repository at `$PREFIX/share/gnulib/repo`.
 It permits only the Git file protocol. It has no remote URL input.
 
 - A Git checkout with a gnulib submodule must have its recorded commit in the local repository.
-- An rpmx Git archive has no Git index. It uses the packaged snapshot by default.
+- If the local repository is shallow, earlier revisions may be unavailable.
+- An rpmx Git archive has no Git index or recorded submodule revision.
+  It uses the packaged snapshot by default.
   To select another revision, register a pinned source with extraction destination `gnulib`.
 - The step writes `.tarball-version` only if you supply `tarball-version`.
 - The step runs `./bootstrap` with the specified arguments. If only `./autogen.sh` exists, omit `bootstrap-args`.
