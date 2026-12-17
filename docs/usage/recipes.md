@@ -443,6 +443,17 @@ sources:
 - For Git, set `kind: git` on the source and locator. Set `url` to the upstream
   repository and `commit` to the full commit ID. The digest covers the
   deterministic archive, including its source name prefix.
+- By default Git sources contain the checked-out files only. Choose a history
+  mode on each source that needs Git metadata. Use a separate extraction
+  destination for each checkout. Recompute the source digest after changing
+  the mode or the set of pins.
+  - `history: shallow` keeps the pinned commit and index, including submodule
+    IDs. It does not fetch submodule contents.
+  - `history: full` also keeps all ancestors of the pin. Use `extra-commits`
+    with full object IDs to retain other lines of history from the same
+    repository. These are available under `refs/heads/pin-<id>`.
+  - Both modes create a local branch named `main` at the pin. The checkout
+    has no remote, upstream tags or hooks.
 - In build steps and tests, use `${sources.gnulib.commit}` for the Git source
   named `gnulib`. Replace `gnulib` with the exact expanded source name.
   Each source has its own lowercase commit ID. A reference fails during
@@ -584,11 +595,15 @@ The step requires Git, coreutils and gnulib in the locked build root.
 It uses the local repository at `$PREFIX/share/gnulib/repo`.
 It permits only the Git file protocol. It has no remote URL input.
 
-- A Git checkout with a gnulib submodule must have its recorded commit in the local repository.
-- If the local repository is shallow, earlier revisions may be unavailable.
-- An rpmx Git archive has no Git index or recorded submodule revision.
-  It uses the packaged snapshot by default.
-  To select another revision, register a pinned source with extraction destination `gnulib`.
+- Use `history: shallow` on the **project** source to keep its gnulib
+  submodule pin. The step checks out that exact revision offline.
+- For a project without a Git index, set `gnulib-commit` to a full lowercase
+  commit ID to select a revision from the installed repository. Otherwise
+  the step uses an already extracted gnulib tree or the packaged tip.
+- A missing pin or a conflict with the project's submodule pin fails the
+  build. Add the missing revision to the gnulib package's `extra-commits`.
+- The temporary checkout borrows objects from the installed package.
+  Keep the package installed for the duration of the build.
 - The step writes `.tarball-version` only if you supply `tarball-version`.
 - The step runs `./bootstrap` with the specified arguments. If only `./autogen.sh` exists, omit `bootstrap-args`.
 

@@ -2,6 +2,9 @@ name: git/gnulib-bootstrap
 version: 1
 summary: Bootstrap a GNU project from the packaged gnulib repository
 inputs:
+  gnulib-commit:
+    type: string
+    default: ""
   tarball-version:
     type: string
     default: ""
@@ -13,6 +16,7 @@ needs:
 run:
   cwd: "${source.dir}"
   env:
+    GNULIB_COMMIT: "${inputs.gnulib-commit}"
     TARBALL_VERSION: "${inputs.tarball-version}"
     GIT_ALLOW_PROTOCOL: file
     GIT_CONFIG_GLOBAL: /dev/null
@@ -26,7 +30,8 @@ run:
         printf '%s\n' "$TARBALL_VERSION" > .tarball-version
       fi
 
-      export GNULIB_URL="file://$PREFIX/share/gnulib/repo"
+      repo="$PREFIX/share/gnulib/repo"
+      export GNULIB_URL="file://$repo"
       export GNULIB_SRCDIR="$PWD/gnulib"
       entry=
       if test -e .git; then
@@ -34,15 +39,22 @@ run:
       fi
       case "$entry" in
         "160000 "*)
+          test -z "$GNULIB_COMMIT" || test "$GNULIB_COMMIT" = "$(git rev-parse :gnulib)"
           # The submodule name can differ from its path. Keep .gitmodules intact.
           key=$(git config -f .gitmodules --name-only --get-regexp '^submodule\..*\.path$' '^gnulib$')
-          git -c "${key%.path}.url=$GNULIB_URL" submodule update --init --checkout -- gnulib
+          git -c "${key%.path}.url=$GNULIB_URL" submodule update --init --checkout --reference "$repo" -- gnulib
           test "$(git -C gnulib rev-parse HEAD)" = "$(git rev-parse :gnulib)"
           ;;
         *)
           # A Git archive can contain an empty submodule directory.
           if ! test -f gnulib/gnulib-tool; then
-            git clone -q "$GNULIB_URL" gnulib
+            git clone -q --reference "$repo" "$GNULIB_URL" gnulib
+          fi
+          if test -n "$GNULIB_COMMIT"; then
+            test -e gnulib/.git
+            resolved=$(git -C gnulib rev-parse --verify --end-of-options "$GNULIB_COMMIT^{commit}")
+            test "$resolved" = "$GNULIB_COMMIT"
+            git -C gnulib checkout -q --detach "$resolved"
           fi
           ;;
       esac

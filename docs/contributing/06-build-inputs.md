@@ -195,6 +195,14 @@ sources:
 The archive is built with sorted entries, the commit timestamp as the entry
 mtime, and a `mytool/` prefix. The timestamp is what lets an offline rebuild
 derive `source-date-epoch` from the cached archive.
+The default export excludes `.git`. The optional `history: shallow` and
+`history: full` modes include a clean index and only the requested Git
+objects. rpmx rebuilds packs in fixed groups, with a single delta worker
+per group and compression in the outer archive. This prevents a change
+in the server's pack layout or local worker count from selecting the
+archive contents. Keep the verified archive in the CAS for rebuilds.
+Git versions can change the pack algorithm.
+
 On the first fetch a placeholder digest fails with the generated digest in the
 error, so the recipe can be pinned without a separate tool.
 

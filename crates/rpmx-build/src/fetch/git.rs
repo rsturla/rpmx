@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use rpmx_base::error::{codes, Error, Result};
-use rpmx_language::model::{Locator, Source};
+use rpmx_language::model::{GitHistory, Locator, Source};
+
+mod history;
 
 pub(crate) fn git_archive(
     source: &Source,
@@ -45,19 +47,20 @@ pub(crate) fn git_archive(
         } else {
             "--object-format=sha1"
         };
-        run_git(scratch, &["init", "-q", format])?;
+        run_git(scratch, &["init", "-q", "--template=", format])?;
         run_git(scratch, &["remote", "add", "origin", url])?;
-        let fetch = std::process::Command::new("git")
-            .arg("-C")
-            .arg(scratch)
-            .args(["fetch", "-q", "--depth=1", "origin", commit])
-            .output()
-            .map_err(|error| Error::new(codes::FETCH_003, format!("cannot run git: {error}")))?;
-        if !fetch.status.success() {
-            // Some servers refuse fetching an arbitrary commit; fetch the
-            // configured ref (or the default ref) and check out the commit.
-            let reference = locator.reference.as_deref().unwrap_or("HEAD");
-            run_git(scratch, &["fetch", "-q", "--depth=1", "origin", reference])?;
+        let mut fetch = vec!["fetch", "-q", "--no-tags"];
+        if source.history != Some(GitHistory::Full) {
+            fetch.push("--depth=1");
+        }
+        fetch.push("origin");
+        let fetch_pin = |pin| {
+            let mut args = fetch.clone();
+            args.push(pin);
+            run_git(scratch, &args)
+        };
+        if fetch_pin(commit).is_err() {
+            fetch_pin(locator.reference.as_deref().unwrap_or("HEAD"))?;
         }
         run_git(scratch, &["checkout", "-q", "--detach", commit])?;
         let head = git_output(scratch, &["rev-parse", "HEAD"])?;
@@ -92,7 +95,16 @@ pub(crate) fn git_archive(
                 ),
             )
         })?;
-        build_git_tar(scratch, &source.name, temp_dir, timestamp)
+        if let Some(mode) = source.history {
+            history::prepare(scratch, mode, head.trim(), &source.extra_commits)?;
+        }
+        build_git_tar(
+            scratch,
+            &source.name,
+            temp_dir,
+            timestamp,
+            source.history.is_some(),
+        )
     })();
     result
 }
@@ -102,7 +114,15 @@ fn run_git(directory: &Path, args: &[&str]) -> Result<()> {
 }
 
 fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new("git")
+    let mut git = std::process::Command::new("git");
+    // Fetch may need the user's credential helper. Do not let other local
+    // preferences alter checkout bytes, object traversal or the saved index.
+    if args.first() != Some(&"fetch") {
+        git.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_COUNT", "0");
+    }
+    let output = git
         .arg("-C")
         .arg(directory)
         .args(args)
@@ -127,6 +147,7 @@ fn build_git_tar(
     prefix: &str,
     temp_dir: &Path,
     timestamp: u32,
+    history: bool,
 ) -> Result<tempfile::TempPath> {
     use std::os::unix::fs::PermissionsExt;
     if prefix.is_empty() || prefix.contains('/') || prefix == "." || prefix == ".." {
@@ -136,7 +157,7 @@ fn build_git_tar(
         ));
     }
     let mut entries = Vec::new();
-    collect_git_entries(root, root, &mut entries)?;
+    collect_git_entries(root, root, &mut entries, history)?;
     entries.sort();
 
     let output = tempfile::NamedTempFile::new_in(temp_dir).map_err(|error| {
@@ -162,7 +183,16 @@ fn build_git_tar(
         header.set_mtime(u64::from(timestamp));
         header.set_uid(0);
         header.set_gid(0);
-        header.set_mode(metadata.permissions().mode() & 0o777);
+        let mode = metadata.permissions().mode();
+        header.set_mode(if !history {
+            mode & 0o777
+        } else if metadata.file_type().is_symlink() {
+            0o777
+        } else if metadata.is_dir() || mode & 0o111 != 0 {
+            0o755
+        } else {
+            0o644
+        });
         if metadata.is_dir() {
             header.set_entry_type(tar::EntryType::Directory);
             header.set_size(0);
@@ -213,11 +243,16 @@ fn build_git_tar(
     Ok(output.into_temp_path())
 }
 
-fn collect_git_entries(root: &Path, directory: &Path, entries: &mut Vec<String>) -> Result<()> {
+fn collect_git_entries(
+    root: &Path,
+    directory: &Path,
+    entries: &mut Vec<String>,
+    history: bool,
+) -> Result<()> {
     let children = rpmx_base::io::sorted_entries(directory, codes::FETCH_003)?;
     for child in children {
         let path = child.path();
-        if child.file_name() == ".git" {
+        if child.file_name() == ".git" && !(history && directory == root) {
             continue;
         }
         let relative = path
@@ -232,8 +267,105 @@ fn collect_git_entries(root: &Path, directory: &Path, entries: &mut Vec<String>)
             )
         })?;
         if file_type.is_dir() {
-            collect_git_entries(root, &path, entries)?;
+            collect_git_entries(root, &path, entries, history)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn history_round_trips_only_pinned_objects_and_gitlinks() {
+        for format in ["sha1", "sha256"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("origin");
+            fs::create_dir(&repo).unwrap();
+            let git = |args: &[&str]| git_output(&repo, args).unwrap().trim().to_owned();
+            git(&[
+                "init",
+                "-q",
+                "--template=",
+                &format!("--object-format={format}"),
+            ]);
+            let commit = |text: &str| {
+                fs::write(repo.join("file"), text).unwrap();
+                git(&["add", "file"]);
+                git(&[
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-qm",
+                    text,
+                ]);
+                git(&["rev-parse", "HEAD"])
+            };
+            let parent = commit("parent");
+            git(&[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{parent},gnulib"),
+            ]);
+            let head = commit("tip");
+            let unrelated = commit("unrelated");
+            git(&["checkout", "-q", "--detach", &parent]);
+            let extra = commit("side");
+            let archive = |history: Option<GitHistory>, pins: &[&str]| {
+                let source: Source = serde_json::from_value(serde_json::json!({
+                    "name":"src", "kind":"git", "digest":"unused", "history":history,
+                    "extra-commits":pins, "locators":[{"kind":"git","url":format!("file://{}", repo.display()), "commit":head}]
+                })).unwrap();
+                let file =
+                    git_archive(&source, &source.locators[0], tmp.path(), tmp.path()).unwrap();
+                fs::read(file).unwrap()
+            };
+            let extract = |data: &[u8], name: &str| {
+                let dest = tmp.path().join(name);
+                tar::Archive::new(flate2::read::GzDecoder::new(data))
+                    .unpack(&dest)
+                    .unwrap();
+                dest.join("src")
+            };
+            let snapshot = extract(&archive(None, &[]), "default");
+            assert!(!snapshot.join(".git").exists());
+            let shallow = extract(&archive(Some(GitHistory::Shallow), &[]), "shallow");
+            assert_eq!(
+                git_output(&shallow, &["rev-parse", ":gnulib"])
+                    .unwrap()
+                    .trim(),
+                parent
+            );
+            assert_eq!(
+                git_output(&shallow, &["rev-list", "--count", "HEAD"])
+                    .unwrap()
+                    .trim(),
+                "1"
+            );
+            assert!(git_output(&shallow, &["cat-file", "-e", &parent]).is_err());
+
+            let full = archive(Some(GitHistory::Full), &[&extra]);
+            git(&["repack", "-ad"]);
+            assert_eq!(full, archive(Some(GitHistory::Full), &[&extra]));
+            let checkout = extract(&full, "full");
+            fs::remove_dir_all(&repo).unwrap();
+            run_git(&checkout, &["fsck", "--strict"]).unwrap();
+            assert!(git_output(&checkout, &["remote"]).unwrap().is_empty());
+            assert!(!checkout.join(".git/logs").exists());
+            assert!(git_output(&checkout, &["cat-file", "-e", &unrelated]).is_err());
+            for (rev, content) in [("HEAD", "tip"), ("HEAD^", "parent"), (&extra, "side")] {
+                assert_eq!(
+                    git_output(&checkout, &["show", &format!("{rev}:file")]).unwrap(),
+                    content
+                );
+            }
+        }
+    }
 }

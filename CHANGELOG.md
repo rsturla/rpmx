@@ -5,6 +5,9 @@ does not promise a stable schema or CLI yet.
 
 ## Unreleased
 
+- Git sources can opt into `history: shallow` or `history: full`. The latter
+  accepts `extra-commits` for divergent history. Existing sources keep the
+  snapshot format. The gnulib step can select a packaged `gnulib-commit`.
 - Recipes can read each Git source pin with `${sources.<name>.commit}`.
 
 - Binary RPMs omit the shared GNU Info menu at `/usr/share/info/dir`.

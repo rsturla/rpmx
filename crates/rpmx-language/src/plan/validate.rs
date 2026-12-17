@@ -146,6 +146,23 @@ pub(crate) fn validate_cpe(recipe: &Recipe) -> Result<()> {
 
 pub(crate) fn validate_sources(recipe: &Recipe) -> Result<()> {
     for (index, source) in recipe.sources.iter().enumerate() {
+        if source.history.is_some()
+            && (source.kind != "git" || !source.locators.iter().any(|l| l.kind == "git"))
+        {
+            return Err(Error::new(
+                codes::SOURCE_002,
+                "history requires a Git source and Git locator",
+            )
+            .at(format!("sources[{index}].history")));
+        }
+        if !source.extra_commits.is_empty()
+            && source.history != Some(crate::model::GitHistory::Full)
+        {
+            return Err(
+                Error::new(codes::SOURCE_002, "extra-commits requires history: full")
+                    .at(format!("sources[{index}].extra-commits")),
+            );
+        }
         let path = format!("sources[{index}].digest");
         validate_sha512(
             &source.name,
@@ -234,6 +251,17 @@ pub(crate) fn validate_sources(recipe: &Recipe) -> Result<()> {
                     ),
                 )
                 .at(base));
+            }
+            if source
+                .extra_commits
+                .iter()
+                .any(|pin| pin.len() != commit.len() || !pin.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(Error::new(
+                    codes::SOURCE_002,
+                    "extra commits must be full object IDs of the same format as the Git pin",
+                )
+                .at(format!("sources[{index}].extra-commits")));
             }
             if source.name.is_empty()
                 || source.name.contains('/')
