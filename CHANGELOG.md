@@ -7,6 +7,10 @@ does not promise a stable schema or CLI yet.
 
 - Binary RPMs omit the shared GNU Info menu at `/usr/share/info/dir`.
   Recipes no longer need to remove this file after installation.
+- Added `git/gnulib-bootstrap` for offline GNU builds. The step uses the
+  packaged gnulib repository or a source tree that the recipe supplies.
+- Step authors can use `${inputs.args...}` as an `argv` element to pass
+  each string in a list as a separate argument.
 
 - Source names and locator URLs now expand `${package.version}` at load time.
   Other unescaped template variables in these fields are errors. Git bumps
