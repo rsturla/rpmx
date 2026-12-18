@@ -320,16 +320,37 @@ Read `resolved/fingerprints/x86_64.json` after a successful command. The
   expanded build plan, source pins, patches, step files, context tree, policy,
   build root, target sysroot and cross toolchain. It covers all matrix cells.
   Compare `components` to locate a change.
-- `tests` also covers the full recipe bundle, test plans, optional test
+- `exact_build` keeps the full identity of every dependency even when a
+  provider permits reuse.
+- `tests` uses `exact_build` and also covers the full recipe bundle, test plans, optional test
   selection and resolved source-test environments. A test edit can require
   fresh tests while leaving the build key unchanged. Even a comment in the
   bundle can invalidate this conservative test key.
 
 The root keys ignore repository generations, download locations, local
-assembly receipts and package order. They retain each RPM's name, architecture,
-epoch/version/release and checksum. A release bump can change installed files
-and the build receipt records the exact RPM. A release bump therefore changes
-the key even if the source version stays the same.
+assembly receipts and package order. The [provider policy](build-provenance.md#provider-invalidation-policy)
+can relax the `build` key for individual RPMs. Exact keys retain the name,
+architecture, epoch, version, release and checksum of every RPM.
+
+For ABI comparison, supply the same trusted binary RPMs when computing the
+baseline and the proposed keys. Run this once after building the candidate
+against the original snapshot and again against the proposed snapshot.
+
+```sh
+rpmx inputs package.yaml --arch x86_64 --output resolved \
+  --fingerprint "${POLICY_ID:?set the execution policy digest}" \
+  --consumer-rpm app.rpm --consumer-rpm app-libs.rpm
+```
+
+Supply every planned output for the target, including all matrix cells.
+rpmx checks names, epochs, versions, releases and architectures. Verify
+the RPMs and their origin before use. If the output set changes, build a
+fresh candidate. Partial, duplicate and unexpected inputs fail comparison.
+
+Without previous outputs, ABI providers use exact tracking. A complete set
+with zero ELF requirements is valid. Cross builds apply the target ELF
+requirements only to the sysroot. Missing provider headers in the local
+cache force exact tracking. Corrupt cached RPMs fail verification.
 
 Use the keys to find candidate artifacts. Verify their signed provenance and
 content digests separately. Bind test results to the actual artifacts, installed

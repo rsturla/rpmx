@@ -1,4 +1,5 @@
 //! Compare resolved inputs without confusing repository state with installed packages.
+mod provider;
 use super::*;
 use crate::domain::{hash::sha512_hex, source::context_root, tree::context_digest};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ pub(super) struct Fingerprints {
     document: &'static str,
     version: u32,
     build: String,
+    exact_build: String,
     tests: String,
     components: BTreeMap<&'static str, String>,
 }
@@ -23,10 +25,18 @@ fn digest(value: impl Serialize) -> Result<String, Error> {
 // A repository can advance or move without changing any installed RPM.
 // Keep the exact RPM checksum and EVR because both are visible in provenance.
 fn environment(root: &RootLock) -> Result<String, Error> {
+    root_key(root, &provider::Providers::new())
+}
+
+fn root_key(root: &RootLock, providers: &provider::Providers) -> Result<String, Error> {
     let mut packages = Vec::new();
     for (arch, entries) in &root.packages {
         for p in entries {
-            packages.push((arch, &p.name, &p.evr, &p.checksum, &p.srpm, &p.module));
+            let influence = providers.get(&p.checksum);
+            let exact = influence
+                .is_none()
+                .then_some((&p.evr, &p.checksum, &p.srpm));
+            packages.push(((arch, &p.name, &p.module), exact, influence));
         }
     }
     packages.sort();
@@ -43,6 +53,11 @@ fn environment(root: &RootLock) -> Result<String, Error> {
     ))
 }
 
+pub(super) struct Evidence<'a> {
+    pub cache: &'a Path,
+    pub consumers: &'a [PathBuf],
+}
+
 pub(super) fn compute(
     bundle: &RecipeBundle,
     plan: &Plan,
@@ -50,6 +65,7 @@ pub(super) fn compute(
     policy_id: &str,
     epoch: Option<u32>,
     optional: bool,
+    evidence: Evidence<'_>,
 ) -> Result<Fingerprints, Error> {
     if policy_id.trim().is_empty() {
         return Err(invalid("expected a nonempty policy ID"));
@@ -96,7 +112,7 @@ pub(super) fn compute(
             context_digest(&context_root(dir, path)?)
         })
         .transpose()?;
-    let components = BTreeMap::from([
+    let mut components = BTreeMap::from([
         (
             "policy",
             digest((policy_id, epoch, bundle.source_date_epoch_default))?,
@@ -113,6 +129,31 @@ pub(super) fn compute(
             ))?,
         ),
     ]);
+    let required = provider::requirements(
+        plan,
+        bundle.recipe.package.epoch.unwrap_or(0),
+        evidence.consumers,
+    )?;
+    let host = if inputs.cross.is_some() {
+        None
+    } else {
+        required.as_ref()
+    };
+    let exact_build = digest(("rpmx-build-v1", &components))?;
+    components.insert(
+        "root",
+        root_key(root, &provider::read(root, evidence.cache, host)?)?,
+    );
+    if let Some(sysroot) = &inputs.sysroot {
+        let key = root_key(
+            sysroot,
+            &provider::read(sysroot, evidence.cache, required.as_ref())?,
+        )?;
+        components.insert("sysroot", digest((Some(key), &inputs.cross))?);
+    }
+    if let Some(required) = required {
+        components.insert("consumer_abi", digest(required)?);
+    }
     let build = digest(("rpmx-build-v1", &components))?;
     let roots = inputs
         .tests
@@ -122,7 +163,7 @@ pub(super) fn compute(
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
     let tests = digest((
         "rpmx-tests-v1",
-        &build,
+        &exact_build,
         bundle.digest(),
         plan,
         optional,
@@ -132,6 +173,7 @@ pub(super) fn compute(
         document: "rpmx-fingerprints",
         version: 1,
         build,
+        exact_build,
         tests,
         components,
     })
@@ -154,7 +196,7 @@ mod tests {
     use rpmx_root::root::{DOCUMENT, VERSION};
 
     fn root() -> RootLock {
-        serde_json::from_value(serde_json::json!({
+        let mut lock: RootLock = serde_json::from_value(serde_json::json!({
             "document": DOCUMENT, "version": VERSION, "profile": "base",
             "archs": ["x86_64"], "releasever": "44", "repositories": [], "closure_digest": "",
             "packages": {"noarch": (["gcc", "make"].map(|name| serde_json::json!({
@@ -162,7 +204,14 @@ mod tests {
                 "checksum": format!("sha512:{}", "0".repeat(128)), "size": 0
             })))}
         }))
-        .unwrap()
+        .unwrap();
+        lock.closure_digest = rpmx_root::root::closure_digest(
+            &lock.releasever,
+            &lock.archs,
+            &lock.repositories,
+            &lock.packages,
+        );
+        lock
     }
 
     #[test]
@@ -223,13 +272,38 @@ outputs:
             .unwrap();
             let bundle = rpmx_language::load_recipe_bundle(&path).unwrap();
             let plan = rpmx_language::plan::plan(&bundle.recipe, "x86_64").unwrap();
-            compute(&bundle, &plan, inputs, policy, None, false).unwrap()
+            compute(
+                &bundle,
+                &plan,
+                inputs,
+                policy,
+                None,
+                false,
+                Evidence {
+                    cache: dir.path(),
+                    consumers: &[],
+                },
+            )
+            .unwrap()
         };
         let base = keys(&inputs, "echo ok", "v1");
         let bundle = rpmx_language::load_recipe_bundle(&path).unwrap();
         let mut plan = rpmx_language::plan::plan(&bundle.recipe, "x86_64").unwrap();
-        let compare =
-            |plan: &Plan, optional| compute(&bundle, plan, &inputs, "v1", None, optional).unwrap();
+        let compare = |plan: &Plan, optional| {
+            compute(
+                &bundle,
+                plan,
+                &inputs,
+                "v1",
+                None,
+                optional,
+                Evidence {
+                    cache: dir.path(),
+                    consumers: &[],
+                },
+            )
+            .unwrap()
+        };
         assert_eq!(base.tests, compare(&plan, false).tests);
         assert_eq!(base.build, compare(&plan, true).build);
         assert_ne!(base.tests, compare(&plan, true).tests);

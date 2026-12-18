@@ -76,3 +76,46 @@ same shared SRPM remains usable on every target architecture.
 Coverage concerns the locked binary build roots. It does not attest source
 assembly tools, execution of individual commands, or downstream runtime
 vulnerability status. Stage-only packaging makes no build-input claim.
+
+## Provider invalidation policy
+
+The default policy is `abi`. rpmx compares the SONAMEs and symbol versions
+that a previous consumer requires with the capabilities each provider exports.
+A new, unused symbol version leaves the build key unchanged. Removing a
+required version changes the key. There is no manual ABI number.
+
+Declare exceptions on the provider output. Consumers keep their usual
+package lists. For example, a code generator can require exact tracking.
+
+```yaml
+outputs:
+  - name: generator
+    invalidate-on: release
+    files:
+      include: [/usr/bin/generator]
+```
+
+The planner adds `rpmx(invalidate-on:release)` to the RPM's virtual provides.
+Use either the field or a manual provide. Existing `rpmx(toolchain:...)`
+provides always force exact tracking. Mark compilers and toolchains explicitly.
+rpmx does not guess their role from package names. `rpmx(component:...)`
+continues to describe component coverage.
+
+| Output setting | What changes the downstream build key |
+| --- | --- |
+| `abi` (default) | A change to the ELF capabilities used by the previous outputs |
+| `release` | Any change to the exact RPM identity, including its checksum |
+| `version` | A different epoch or upstream version |
+| `never` | No version or release change alone, even without previous outputs |
+
+All policies track membership, name, architecture and module. Each dependency
+has its own policy. A provider recipe change still affects its own build.
+
+For a script that invokes jq, the output usually has no ELF requirement on
+jq. With previous outputs, a jq upgrade alone then leaves the build key
+unchanged. A binary linked to libjq can require `libjq.so.1()(64bit)`.
+Removing that capability changes its key.
+
+ELF requirements cannot prove that CLI behavior, data layouts, headers,
+static archives or generated files are compatible. Use `release` when
+these changes must invalidate a build. Keep the exact receipt for audits.

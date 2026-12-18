@@ -221,6 +221,11 @@ pub(crate) fn execute(
         .evidence
         .push(inputs.export(output, bundle.digest(), &plan.arch)?);
     if let Some(policy_id) = &input.fingerprint {
+        let cache = config
+            .cache
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(crate::support::default_cache)?;
         let keys = fingerprint::compute(
             &bundle,
             &plan,
@@ -228,6 +233,10 @@ pub(crate) fn execute(
             policy_id,
             config.policy.source_date_epoch,
             input.include_optional_tests,
+            fingerprint::Evidence {
+                cache: &cache,
+                consumers: &input.consumer_rpms,
+            },
         )?;
         report.evidence.push(keys.write(output, &plan.arch)?);
     }

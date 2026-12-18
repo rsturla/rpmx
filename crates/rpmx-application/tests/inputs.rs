@@ -39,6 +39,7 @@ fn packaging_prebuilt_sources_needs_resolved_inputs_but_no_assembled_root() {
     .execute(ApplicationRequest {
         operation: Operation::ResolveInputs(ResolveInputsInput {
             fingerprint: Some("test-policy".into()),
+            consumer_rpms: vec![],
             recipe: recipe.clone(),
             arch: Some(arch.into()),
             include_optional_tests: false,

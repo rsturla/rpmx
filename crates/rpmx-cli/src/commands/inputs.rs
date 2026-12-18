@@ -22,6 +22,7 @@ pub fn run(
         operation: Operation::ResolveInputs(ResolveInputsInput {
             recipe: args.file,
             fingerprint: args.fingerprint,
+            consumer_rpms: args.consumer_rpm,
             arch: args.arch,
             include_optional_tests: args.include_optional_tests,
         }),

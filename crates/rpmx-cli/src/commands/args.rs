@@ -801,6 +801,9 @@ pub struct InputsArgs {
     /// Emit build and test fingerprints scoped to the pinned rpmx and execution policy.
     #[arg(long, value_name = "POLICY_ID")]
     pub fingerprint: Option<String>,
+    /// Previous binary output for ABI comparison. Repeat for every output of this target.
+    #[arg(long, requires = "fingerprint", value_name = "RPM")]
+    pub consumer_rpm: Vec<PathBuf>,
     /// Recipe whose complete dependency inputs to resolve.
     #[arg(default_value = "package.yaml")]
     pub file: PathBuf,
