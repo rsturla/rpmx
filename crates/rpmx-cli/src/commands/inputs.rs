@@ -21,6 +21,7 @@ pub fn run(
     .execute(ApplicationRequest {
         operation: Operation::ResolveInputs(ResolveInputsInput {
             recipe: args.file,
+            fingerprint: args.fingerprint,
             arch: args.arch,
             include_optional_tests: args.include_optional_tests,
         }),

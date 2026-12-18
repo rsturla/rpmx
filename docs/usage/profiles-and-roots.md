@@ -299,3 +299,41 @@ Use `--profile` to resolve against a repository snapshot and
 `--include-optional-tests` to include optional source-test inputs. Dependency
 payloads are cached normally. This command checks input resolution, not whether
 a source or binary build will succeed.
+
+### Compare resolved inputs
+
+Use the same immutable policy ID on the PR and the proposed merge. For example,
+set `POLICY_ID` to a digest of the pinned rpmx revision and the execution
+settings outside the recipe. Include the runner and its assets, job count,
+timestamp overrides and any external build flags. Change the ID when these
+inputs change. A branch name or a repository generation is unsuitable.
+
+```sh
+rpmx inputs package.yaml --arch x86_64 --output resolved \
+  --fingerprint "${POLICY_ID:?set the execution policy digest}"
+```
+
+Read `resolved/fingerprints/x86_64.json` after a successful command. The
+`rpmx-fingerprints` version 1 document contains SHA-512 digests.
+
+- `build` covers the merged recipe without tests or opaque metadata, the
+  expanded build plan, source pins, patches, step files, context tree, policy,
+  build root, target sysroot and cross toolchain. It covers all matrix cells.
+  Compare `components` to locate a change.
+- `tests` also covers the full recipe bundle, test plans, optional test
+  selection and resolved source-test environments. A test edit can require
+  fresh tests while leaving the build key unchanged. Even a comment in the
+  bundle can invalidate this conservative test key.
+
+The root keys ignore repository generations, download locations, local
+assembly receipts and package order. They retain each RPM's name, architecture,
+epoch/version/release and checksum. A release bump can change installed files
+and the build receipt records the exact RPM. A release bump therefore changes
+the key even if the source version stays the same.
+
+Use the keys to find candidate artifacts. Verify their signed provenance and
+content digests separately. Bind test results to the actual artifacts, installed
+test environment and harness before reuse. This command does not resolve
+installed-package test roots, verify a cache entry or authorize publication.
+Keep the portable input record for replay. Treat a missing or unknown
+fingerprint version as a cache miss.

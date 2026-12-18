@@ -1,4 +1,5 @@
 //! Resolve build inputs without assembling or executing them.
+mod fingerprint;
 mod record;
 mod source_tests;
 
@@ -219,5 +220,16 @@ pub(crate) fn execute(
     report
         .evidence
         .push(inputs.export(output, bundle.digest(), &plan.arch)?);
+    if let Some(policy_id) = &input.fingerprint {
+        let keys = fingerprint::compute(
+            &bundle,
+            &plan,
+            &inputs,
+            policy_id,
+            config.policy.source_date_epoch,
+            input.include_optional_tests,
+        )?;
+        report.evidence.push(keys.write(output, &plan.arch)?);
+    }
     Ok(())
 }

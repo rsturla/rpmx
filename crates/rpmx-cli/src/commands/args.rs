@@ -798,6 +798,9 @@ mod optional_test_arguments {
 
 #[derive(Debug, clap::Args)]
 pub struct InputsArgs {
+    /// Emit build and test fingerprints scoped to the pinned rpmx and execution policy.
+    #[arg(long, value_name = "POLICY_ID")]
+    pub fingerprint: Option<String>,
     /// Recipe whose complete dependency inputs to resolve.
     #[arg(default_value = "package.yaml")]
     pub file: PathBuf,
