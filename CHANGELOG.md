@@ -5,6 +5,10 @@ does not promise a stable schema or CLI yet.
 
 ## Unreleased
 
+- `rpmx inputs --fingerprint POLICY_ID` writes separate build and test keys
+  for each resolved target. Outputs can declare `invalidate-on` through RPM
+  virtual provides. The portable input record stays unchanged.
+
 - Git sources can opt into `history: shallow` or `history: full`. The latter
   accepts `extra-commits` for divergent history. Existing sources keep the
   snapshot format. The gnulib step can select a packaged `gnulib-commit`.

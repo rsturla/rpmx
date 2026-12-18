@@ -470,6 +470,12 @@ pub struct BundledDeclaration {
 #[serde(deny_unknown_fields)]
 pub struct Output {
     pub name: String,
+    #[serde(
+        default,
+        rename = "invalidate-on",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub invalidate_on: Option<InvalidateOn>,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
@@ -494,6 +500,16 @@ pub struct Output {
     /// instead of installing every sibling output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<Test>,
+}
+
+/// Provider contract for downstream build reuse.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum InvalidateOn {
+    Release,
+    Version,
+    Never,
+    Abi,
 }
 
 /// Per-output lint policy declared by the recipe.

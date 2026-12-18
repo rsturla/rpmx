@@ -131,6 +131,10 @@ pub enum Operation {
 /// Resolve the same build, sysroot and source-test inputs used by execution.
 #[derive(Debug, Clone)]
 pub struct ResolveInputsInput {
+    /// Immutable identity of the rpmx revision and external execution policy.
+    pub fingerprint: Option<String>,
+    /// Complete set of previously built binary outputs for ABI comparison.
+    pub consumer_rpms: Vec<PathBuf>,
     pub recipe: PathBuf,
     pub arch: Option<String>,
     pub include_optional_tests: bool,

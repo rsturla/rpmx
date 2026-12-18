@@ -38,6 +38,8 @@ fn packaging_prebuilt_sources_needs_resolved_inputs_but_no_assembled_root() {
     })
     .execute(ApplicationRequest {
         operation: Operation::ResolveInputs(ResolveInputsInput {
+            fingerprint: Some("test-policy".into()),
+            consumer_rpms: vec![],
             recipe: recipe.clone(),
             arch: Some(arch.into()),
             include_optional_tests: false,
@@ -46,6 +48,16 @@ fn packaging_prebuilt_sources_needs_resolved_inputs_but_no_assembled_root() {
     })
     .unwrap();
     assert!(resolved.success(), "{resolved:?}");
+    let fingerprint = directory.join(format!("resolved/fingerprints/{arch}.json"));
+    assert!(resolved.evidence.contains(&fingerprint));
+    let keys: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fingerprint).unwrap()).unwrap();
+    assert_eq!(keys["document"], "rpmx-fingerprints");
+    assert_eq!(keys["version"], 1);
+    for field in ["build", "tests"] {
+        assert!(keys[field].as_str().unwrap().starts_with("sha512:"));
+    }
+    assert_ne!(keys["build"], keys["tests"]);
     assert!(resolved.artifacts.srpms.is_empty());
     assert!(resolved.artifacts.rpms.is_empty());
     assert!(directory

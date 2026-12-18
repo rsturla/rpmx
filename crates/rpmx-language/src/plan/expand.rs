@@ -205,6 +205,22 @@ pub(crate) fn expand_outputs(
                 format!("output '{}' is declared twice in one cell", output.name),
             ));
         }
+        if let Some(policy) = &output.invalidate_on {
+            use crate::model::InvalidateOn;
+            let provides = &mut output.dependencies.provides;
+            if provides
+                .iter()
+                .any(|p| p.trim().starts_with("rpmx(invalidate-on:"))
+            {
+                return Err(Error::new(codes::PLAN_006, "duplicate invalidation policy"));
+            }
+            provides.push(match policy {
+                InvalidateOn::Release => "rpmx(invalidate-on:release)".into(),
+                InvalidateOn::Version => "rpmx(invalidate-on:version)".into(),
+                InvalidateOn::Never => "rpmx(invalidate-on:never)".into(),
+                InvalidateOn::Abi => "rpmx(invalidate-on:abi)".into(),
+            });
+        }
         validate_file_metadata(&output)?;
         validate_bundled(&output)?;
         tests.extend(expand_tests(
